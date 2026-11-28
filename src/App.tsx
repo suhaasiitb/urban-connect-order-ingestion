@@ -125,12 +125,39 @@ export const App: React.FC = () => {
           setCurrentUser(null);
           setStores([]);
           setSelectedStoreId('');
+        } else if (event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') {
+          void getCurrentUserProfile().then((res) => {
+            if (!mounted) return;
+            if (!res.user) {
+              if (res.error) setAuthError(res.error);
+              setCurrentUser(null);
+              setStores([]);
+              setSelectedStoreId('');
+            }
+          });
         }
       });
+
+      const handleVisibilityChange = () => {
+        if (document.visibilityState === 'visible') {
+          void getCurrentUserProfile().then((res) => {
+            if (!mounted) return;
+            if (!res.user) {
+              if (res.error) setAuthError(res.error);
+              setCurrentUser(null);
+              setStores([]);
+              setSelectedStoreId('');
+            }
+          });
+        }
+      };
+
+      document.addEventListener('visibilitychange', handleVisibilityChange);
 
       return () => {
         mounted = false;
         sub.subscription.unsubscribe();
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
       };
     }
 
