@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import type { StoreMaster } from '../domain/types';
-import type { UserProfile } from '../services/authService';
+import { type UserProfile, isSingleStoreLockedUser } from '../services/authService';
 import {
   type BatchHistoryRecord,
   type BatchRowAuditRecord,
@@ -20,7 +20,7 @@ export const BatchHistoryTable: React.FC<BatchHistoryTableProps> = ({
   refreshTrigger,
   currentUser,
 }) => {
-  const isStoreUser = currentUser?.role === 'store_user';
+  const isStoreUser = isSingleStoreLockedUser(currentUser);
   const [filterStoreId, setFilterStoreId] = useState<string>(
     isStoreUser && stores[0] ? stores[0].id : ''
   );

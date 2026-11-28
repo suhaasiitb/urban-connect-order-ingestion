@@ -2,6 +2,13 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  canViewTodayDashboard,
+  extractIndian10Digits,
+  formatIndianPhoneDisplay,
+  isSingleStoreLockedUser,
+  normalizeIndianPhone,
+} from '../../src/services/authService';
 
 const MIGRATIONS_DIR = path.resolve(__dirname, '../../supabase/migrations');
 
@@ -75,6 +82,7 @@ describe('Store Users & Store Scoping Verification (PGlite)', () => {
       '20261118000003_clear_tpe2_rider_shifts.sql',
       '20261125000001_clear_tpe2_rider_shifts.sql',
       '20261125000002_add_bto_to_rider_performance_rpc.sql',
+      '20261128000001_phone_otp_rbac.sql',
     ];
 
     for (const file of migrationFiles) {
@@ -616,6 +624,177 @@ describe('Store Users & Store Scoping Verification (PGlite)', () => {
       },
     ]);
 
+    await db.exec(`RESET ROLE;`);
+  });
+
+  it('enforces Mobile OTP RBAC (Admin, multi-store SFM, single-store FM), allowlist check, and FM trigger', async () => {
+    // 1. Frontend phone & role helpers
+    expect(normalizeIndianPhone('8919219805')).toBe('+918919219805');
+    expect(normalizeIndianPhone('+91 89192 19805')).toBe('+918919219805');
+    expect(normalizeIndianPhone('08919219805')).toBe('+918919219805');
+    expect(normalizeIndianPhone('12345')).toBeNull();
+    expect(extractIndian10Digits('+91 89192 19805')).toBe('8919219805');
+    expect(formatIndianPhoneDisplay('8919219805')).toBe('+91 89192 19805');
+    expect(
+      isSingleStoreLockedUser({
+        user_id: 'u1',
+        email: '+91 90000 00001',
+        full_name: null,
+        role: 'fm',
+        store_id: tmk7StoreId,
+        assigned_store_ids: [tmk7StoreId],
+        assigned_stores: [],
+        is_active: true,
+      })
+    ).toBe(true);
+    expect(
+      isSingleStoreLockedUser({
+        user_id: 'u2',
+        email: '+91 90000 00002',
+        full_name: null,
+        role: 'sfm',
+        store_id: tmk7StoreId,
+        assigned_store_ids: [tmk7StoreId, tmb1StoreId],
+        assigned_stores: [],
+        is_active: true,
+      })
+    ).toBe(false);
+    expect(
+      canViewTodayDashboard({
+        user_id: 'u2',
+        email: '+91 90000 00002',
+        full_name: null,
+        role: 'sfm',
+        store_id: tmk7StoreId,
+        assigned_store_ids: [tmk7StoreId, tmb1StoreId],
+        assigned_stores: [],
+        is_active: true,
+      })
+    ).toBe(true);
+    expect(
+      canViewTodayDashboard({
+        user_id: 'u1',
+        email: '+91 90000 00001',
+        full_name: null,
+        role: 'fm',
+        store_id: tmk7StoreId,
+        assigned_store_ids: [tmk7StoreId],
+        assigned_stores: [],
+        is_active: true,
+      })
+    ).toBe(false);
+
+    // 2. Seed phone-based Admin (+918919219805), SFM (TMK7 + TMB1), and FM (TMK7 only)
+    const PHONE_ADMIN_ID = '00000000-0000-4000-8000-000000000011';
+    const PHONE_SFM_ID = '00000000-0000-4000-8000-000000000012';
+    const PHONE_FM_ID = '00000000-0000-4000-8000-000000000013';
+
+    const tpe2Row = await db.query<{ id: string }>(
+      `SELECT id FROM public.stores WHERE store_code = 'TPE2' LIMIT 1`
+    );
+    const tpe2StoreId = tpe2Row.rows[0].id;
+
+    await db.exec(`
+      INSERT INTO auth.users (id, email) VALUES
+        ('${PHONE_ADMIN_ID}', NULL),
+        ('${PHONE_SFM_ID}', NULL),
+        ('${PHONE_FM_ID}', NULL)
+      ON CONFLICT (id) DO NOTHING;
+    `);
+
+    await db.query(
+      `SELECT public.sync_portal_user_access($1::uuid, '+918919219805', 'Primary Admin', 'admin', ARRAY[]::uuid[], true, $1::uuid)`,
+      [PHONE_ADMIN_ID]
+    );
+    await db.query(
+      `SELECT public.sync_portal_user_access($1::uuid, '9876543211', 'Pune SFM', 'sfm', ARRAY[$2::uuid, $3::uuid], true, $4::uuid)`,
+      [PHONE_SFM_ID, tmk7StoreId, tmb1StoreId, PHONE_ADMIN_ID]
+    );
+    await db.query(
+      `SELECT public.sync_portal_user_access($1::uuid, '9876543212', 'Narhe FM', 'fm', ARRAY[$2::uuid], true, $3::uuid)`,
+      [PHONE_FM_ID, tmk7StoreId, PHONE_ADMIN_ID]
+    );
+
+    // 3. FM single-store enforcement via sync_portal_user_access AND raw trigger
+    await expect(
+      db.query(
+        `SELECT public.sync_portal_user_access($1::uuid, '9876543212', 'Narhe FM', 'fm', ARRAY[$2::uuid, $3::uuid], true, $4::uuid)`,
+        [PHONE_FM_ID, tmk7StoreId, tmb1StoreId, PHONE_ADMIN_ID]
+      )
+    ).rejects.toThrow(/FM role requires exactly 1 active store/);
+
+    await expect(
+      db.query(
+        `INSERT INTO public.portal_user_stores (user_id, store_id) VALUES ($1::uuid, $2::uuid)`,
+        [PHONE_FM_ID, tmb1StoreId]
+      )
+    ).rejects.toThrow(/FM users can only be tagged to a single store/);
+
+    // 4. Verify RLS scoping on public.stores for Admin, SFM, and FM
+    await db.exec(`SET ROLE authenticated;`);
+
+    await db.exec(`SET request.jwt.claim.sub = '${PHONE_ADMIN_ID}';`);
+    const phoneAdminStores = await db.query<{ store_code: string }>(
+      `SELECT store_code FROM public.stores ORDER BY store_code`
+    );
+    expect(phoneAdminStores.rows.map((r) => r.store_code)).toEqual(['TMB1', 'TMK7', 'TPE2']);
+    const isPhoneAdmin = await db.query<{ is_admin: boolean }>(
+      `SELECT public.is_active_admin() AS is_admin`
+    );
+    expect(isPhoneAdmin.rows[0].is_admin).toBe(true);
+
+    await db.exec(`SET request.jwt.claim.sub = '${PHONE_SFM_ID}';`);
+    const sfmStores = await db.query<{ store_code: string }>(
+      `SELECT store_code FROM public.stores ORDER BY store_code`
+    );
+    expect(sfmStores.rows.map((r) => r.store_code)).toEqual(['TMB1', 'TMK7']);
+    const sfmAccessTpe2 = await db.query<{ has_access: boolean }>(
+      `SELECT public.has_store_access('${tpe2StoreId}'::uuid) AS has_access`
+    );
+    expect(sfmAccessTpe2.rows[0].has_access).toBe(false);
+
+    await db.exec(`SET request.jwt.claim.sub = '${PHONE_FM_ID}';`);
+    const fmStores = await db.query<{ store_code: string }>(
+      `SELECT store_code FROM public.stores ORDER BY store_code`
+    );
+    expect(fmStores.rows.map((r) => r.store_code)).toEqual(['TMK7']);
+
+    await db.exec(`RESET ROLE;`);
+
+    // 5. Verify Pre-OTP allowlist gate (check_phone_login_allowed)
+    const allowedAdmin = await db.query<{ res: { allowed: boolean; code: string; phone: string } }>(
+      `SELECT public.check_phone_login_allowed('8919219805') AS res`
+    );
+    expect(allowedAdmin.rows[0].res).toEqual({
+      allowed: true,
+      code: 'ALLOWED',
+      phone: '+918919219805',
+    });
+
+    const unregRes = await db.query<{ res: { allowed: boolean; code: string } }>(
+      `SELECT public.check_phone_login_allowed('9000099999') AS res`
+    );
+    expect(unregRes.rows[0].res.allowed).toBe(false);
+    expect(unregRes.rows[0].res.code).toBe('NOT_REGISTERED');
+
+    // Deactivate FM and verify check_phone_login_allowed blocks OTP
+    await db.exec(`UPDATE public.portal_users SET is_active = false WHERE user_id = '${PHONE_FM_ID}';`);
+    const inactiveRes = await db.query<{ res: { allowed: boolean; code: string } }>(
+      `SELECT public.check_phone_login_allowed('9876543212') AS res`
+    );
+    expect(inactiveRes.rows[0].res.allowed).toBe(false);
+    expect(inactiveRes.rows[0].res.code).toBe('INACTIVE');
+
+    // 6. Verify atomic SFM -> FM role demotion cleanly switches from 2 stores to 1 store
+    await db.query(
+      `SELECT public.sync_portal_user_access($1::uuid, '9876543211', 'Pune FM Now', 'fm', ARRAY[$2::uuid], true, $3::uuid)`,
+      [PHONE_SFM_ID, tpe2StoreId, PHONE_ADMIN_ID]
+    );
+    await db.exec(`SET ROLE authenticated; SET request.jwt.claim.sub = '${PHONE_SFM_ID}';`);
+    const demotedStores = await db.query<{ store_code: string }>(
+      `SELECT store_code FROM public.stores ORDER BY store_code`
+    );
+    expect(demotedStores.rows.map((r) => r.store_code)).toEqual(['TPE2']);
     await db.exec(`RESET ROLE;`);
   });
 });

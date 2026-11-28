@@ -68,6 +68,7 @@ export interface SessionVerificationResult {
   isAdmin: boolean;
   isStoreUser?: boolean;
   assignedStoreId?: string | null;
+  assignedStoreIds?: string[];
   userId: string | null;
   email?: string | null;
 }
@@ -182,9 +183,13 @@ export async function handleIngestOrderBatch(params: {
   const req = payload as Partial<IngestBatchRequestPayload>;
   const storeId = typeof req.store_id === 'string' ? req.store_id.trim() : '';
 
-  // 4. Verify authorization (Admins: any store; Store Users: assigned store only)
+  // 4. Verify authorization (Admins: any store; SFM/FM/Store Users: assigned store(s) only)
   if (!session.isAdmin) {
-    if (!session.isStoreUser || session.assignedStoreId !== storeId) {
+    const allowedStores = new Set<string>([
+      ...(session.assignedStoreIds ?? []),
+      ...(session.assignedStoreId ? [session.assignedStoreId] : []),
+    ]);
+    if (!session.isStoreUser || !allowedStores.has(storeId)) {
       return {
         status: 403,
         body: {

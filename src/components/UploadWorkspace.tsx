@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { StoreMaster } from '../domain/types';
-import type { UserProfile } from '../services/authService';
+import { type UserProfile, isSingleStoreLockedUser } from '../services/authService';
 import {
   type DnrParseResult,
   type StoreDnrSummary,
@@ -346,7 +346,7 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({
     document.body.removeChild(link);
   };
 
-  const isStoreUser = currentUser?.role === 'store_user';
+  const isStoreUser = isSingleStoreLockedUser(currentUser);
   const isBusy = parsingFile || isSavingDnr || isSavingSnop;
 
   return (

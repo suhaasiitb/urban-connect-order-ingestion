@@ -7,7 +7,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { StoreMaster } from '../domain/types';
-import type { UserProfile } from '../services/authService';
+import { type UserProfile, isSingleStoreLockedUser } from '../services/authService';
 import {
   type DayPlanningSummary,
   type SlotPlanningRow,
@@ -34,9 +34,14 @@ import {
   subscribeStoreRiderAttendance,
 } from '../services/riderAttendanceService';
 import { STORE_RIDER_SHIFTS_CHANGED_EVENT } from '../services/riderShiftService';
+import {
+  createSnapshotEnvironment,
+  renderAndDownloadSnapshot,
+} from '../utils/snapshotExport';
 import { RiderAttendanceModal } from './RiderAttendanceModal';
 import { PlannedTurnUpRidersModal } from './PlannedTurnUpRidersModal';
 import { PlanVsActualAuditView } from './PlanVsActualAuditView';
+import { SnapshotButton, type SnapshotStatus } from './SnapshotButton';
 
 export interface PlanningSectionProps {
   stores: StoreMaster[];
@@ -59,7 +64,7 @@ export const PlanningSection: React.FC<PlanningSectionProps> = ({
 }) => {
   const selectedStore =
     stores.find((s) => s.id === selectedStoreId) ?? stores[0] ?? null;
-  const isStoreUser = currentUser?.role === 'store_user';
+  const isStoreUser = isSingleStoreLockedUser(currentUser);
 
   // Available SNOP forecast + saved historical attendance dates for this store
   const [availableDates, setAvailableDates] = useState<string[]>([]);
@@ -96,6 +101,65 @@ export const PlanningSection: React.FC<PlanningSectionProps> = ({
   // Turn-Up Riders popup modal state
   const [selectedTurnUpSlot, setSelectedTurnUpSlot] = useState<SlotPlanningRow | null>(null);
   const [isTurnUpModalOpen, setIsTurnUpModalOpen] = useState(false);
+
+  // Screenshot capture state for Hourly Slot Planning Table
+  const planningSnapshotRef = useRef<HTMLDivElement | null>(null);
+  const [takingScreenshot, setTakingScreenshot] = useState(false);
+  const [screenshotStatus, setScreenshotStatus] = useState<SnapshotStatus>('idle');
+
+  const handleTakeScreenshot = async () => {
+    const targetEl = planningSnapshotRef.current;
+    if (!targetEl || !summary || summary.slots.length === 0 || takingScreenshot) {
+      return;
+    }
+
+    setTakingScreenshot(true);
+    setScreenshotStatus('idle');
+
+    const minWidth = Math.max(1120, targetEl.scrollWidth || 1120);
+    const { offscreenHost, captureTarget, bgColor } = createSnapshotEnvironment(
+      minWidth,
+      'analytics-container planning-container'
+    );
+    captureTarget.style.padding = '16px';
+
+    try {
+      if (document.fonts?.ready) {
+        await document.fonts.ready;
+      }
+
+      const cloned = targetEl.cloneNode(true) as HTMLElement;
+      cloned.querySelectorAll('[data-snapshot-exclude="true"]').forEach((el) => el.remove());
+
+      // Ensure full table is expanded without scrollbars or height clipping
+      const clonedWrapper = cloned.querySelector('.planning-table-wrapper') as HTMLElement | null;
+      if (clonedWrapper) {
+        clonedWrapper.style.overflow = 'visible';
+        clonedWrapper.style.maxHeight = 'none';
+      }
+
+      captureTarget.appendChild(cloned);
+
+      await renderAndDownloadSnapshot({
+        rootContainer: targetEl,
+        offscreenHost,
+        captureTarget,
+        bgColor,
+        minWidth,
+        fileName: `Hourly-Slot-Plan-${selectedStore?.store_code || 'Store'}-${selectedDate || 'plan'}.png`,
+      });
+
+      setScreenshotStatus('saved');
+      window.setTimeout(() => setScreenshotStatus('idle'), 2200);
+    } catch (err) {
+      console.error('Failed to capture Hourly Slot Planning screenshot:', err);
+      setScreenshotStatus('error');
+      window.setTimeout(() => setScreenshotStatus('idle'), 3000);
+    } finally {
+      offscreenHost.remove();
+      setTakingScreenshot(false);
+    }
+  };
 
   // Tab mode: Forward Slot Plan vs Plan vs Actual Audit
   const [internalPlanningMode, setInternalPlanningMode] = useState<'FORWARD_PLAN' | 'PLAN_VS_ACTUAL_AUDIT'>('FORWARD_PLAN');
@@ -912,9 +976,25 @@ export const PlanningSection: React.FC<PlanningSectionProps> = ({
               </svg>
               <span>Export Excel</span>
             </button>
+
+            <SnapshotButton
+              loading={takingScreenshot}
+              status={screenshotStatus}
+              disabled={!summary || summary.slots.length === 0 || loading}
+              title="Download Hourly Slot Planning Table as PNG image"
+              labels={{
+                idle: 'Take Screenshot',
+                loading: 'Capturing...',
+                saved: 'Saved PNG',
+                error: 'Retry Screenshot',
+              }}
+              onClick={() => void handleTakeScreenshot()}
+            />
           </div>
         </div>
 
+        {/* Snapshot Target: Callout Banner + Hourly Slot Planning Table */}
+        <div ref={planningSnapshotRef}>
         {/* Callout Banner (Replicating Rider Analytics .perf-view-callout) */}
         {summary && (
           <div className="perf-view-callout callout-summary">
@@ -1112,6 +1192,7 @@ export const PlanningSection: React.FC<PlanningSectionProps> = ({
               </tfoot>
             )}
           </table>
+        </div>
         </div>
       </div>
 

@@ -1,138 +1,202 @@
 // ==============================================================================
-// Store Users Management Service
-// Allows administrators to query, provision, link, and toggle store operators.
+// Portal User Access Management Service (Admin-Only)
+// Calls the secured `manage-portal-users` Supabase Edge Function to add, edit,
+// activate/deactivate, and delete phone-based RBAC users (Admin, SFM, FM).
 // ==============================================================================
 
-import { supabase } from '../config/supabaseClient';
+import {
+  isSupabaseConfigured,
+  supabase,
+  supabaseAnonKey,
+  supabaseUrl,
+} from '../config/supabaseClient';
 
-export interface StoreUserRecord {
+export type PortalUserRole = 'admin' | 'sfm' | 'fm';
+
+export interface PortalAssignedStore {
+  id: string;
+  store_code: string;
+  store_name: string;
+}
+
+export interface PortalUserRecord {
   user_id: string;
-  store_id: string;
-  email: string;
+  phone: string;
   full_name: string | null;
+  role: PortalUserRole;
   is_active: boolean;
   created_at: string;
   updated_at: string;
-  stores?: {
-    id: string;
-    store_code: string;
-    store_name: string;
-  } | null;
+  stores: PortalAssignedStore[];
 }
 
-export interface RegisterStoreUserParams {
-  email: string;
-  storeCode: string;
+export interface SavePortalUserParams {
+  userId?: string;
+  phone: string;
   fullName?: string;
+  role: PortalUserRole;
+  storeIds: string[];
 }
 
-export interface RegisterStoreUserResult {
+interface ManageUsersResponse {
   ok: boolean;
   code?: string;
   message?: string;
+  users?: PortalUserRecord[];
   user_id?: string;
-  store_id?: string;
+  phone?: string;
+  role?: PortalUserRole;
 }
 
-/**
- * Fetches all registered store user accounts with their assigned store details.
- */
-export async function fetchStoreUsers(): Promise<{
-  users: StoreUserRecord[];
-  error?: string;
-}> {
-  const { data, error } = await supabase
-    .from('store_users')
-    .select(`
-      user_id,
-      store_id,
-      email,
-      full_name,
-      is_active,
-      created_at,
-      updated_at,
-      stores (
-        id,
-        store_code,
-        store_name
-      )
-    `)
-    .order('created_at', { ascending: false });
-
-  if (error) {
-    return {
-      users: [],
-      error: `Failed to load store users: ${error.message}`,
-    };
-  }
-
-  const list = (data ?? []).map((row) => {
-    const storeObj = Array.isArray(row.stores) ? row.stores[0] : row.stores;
-    return {
-      ...row,
-      stores: storeObj ?? null,
-    } as StoreUserRecord;
-  });
-
-  return { users: list };
-}
-
-/**
- * Registers or links an existing Supabase Auth user to an active store.
- */
-export async function registerStoreUser(
-  params: RegisterStoreUserParams
-): Promise<RegisterStoreUserResult> {
-  const { email, storeCode, fullName } = params;
-
-  const { data, error } = await supabase.rpc('register_store_user', {
-    p_email: email.trim().toLowerCase(),
-    p_store_code: storeCode.trim().toUpperCase(),
-    p_full_name: fullName?.trim() || null,
-  });
-
-  if (error) {
+async function callManagePortalUsers(
+  body: Record<string, unknown>
+): Promise<ManageUsersResponse> {
+  if (!isSupabaseConfigured) {
     return {
       ok: false,
-      code: 'RPC_ERROR',
-      message: error.message,
+      code: 'NOT_CONFIGURED',
+      message: 'Supabase is not configured.',
     };
   }
 
-  return data as RegisterStoreUserResult;
+  const { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
+  const accessToken = sessionData.session?.access_token;
+  if (sessionErr || !accessToken) {
+    return {
+      ok: false,
+      code: 'UNAUTHORIZED',
+      message: 'Your session has expired. Please sign in again.',
+    };
+  }
+
+  try {
+    const response = await fetch(
+      `${supabaseUrl}/functions/v1/manage-portal-users`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+          apikey: supabaseAnonKey,
+        },
+        body: JSON.stringify(body),
+      }
+    );
+
+    const parsed = (await response.json().catch(() => null)) as ManageUsersResponse | null;
+    if (!response.ok || !parsed?.ok) {
+      return {
+        ok: false,
+        code: parsed?.code || `HTTP_${response.status}`,
+        message:
+          parsed?.message ||
+          `Request failed with status ${response.status}.`,
+      };
+    }
+
+    return parsed;
+  } catch (err) {
+    return {
+      ok: false,
+      code: 'NETWORK_ERROR',
+      message:
+        err instanceof Error
+          ? err.message
+          : 'Network error communicating with user management service.',
+    };
+  }
 }
 
 /**
- * Updates an operator's active status (activate or deactivate login access).
+ * Fetches all registered phone-based portal users with their roles and store tags.
  */
-export async function setStoreUserActive(
+export async function fetchPortalUsers(): Promise<{
+  users: PortalUserRecord[];
+  error?: string;
+}> {
+  const res = await callManagePortalUsers({ action: 'list' });
+  if (!res.ok) {
+    return {
+      users: [],
+      error: res.message || 'Failed to load portal users.',
+    };
+  }
+  return { users: res.users ?? [] };
+}
+
+/**
+ * Provisions a new phone number with a role (Admin, SFM, FM) and store assignment(s).
+ */
+export async function createPortalUser(
+  params: Omit<SavePortalUserParams, 'userId'>
+): Promise<{ ok: boolean; users?: PortalUserRecord[]; message?: string; error?: string }> {
+  const res = await callManagePortalUsers({
+    action: 'create',
+    phone: params.phone,
+    fullName: params.fullName?.trim() || undefined,
+    role: params.role,
+    storeIds: params.role === 'admin' ? [] : params.storeIds,
+  });
+
+  if (!res.ok) {
+    return { ok: false, error: res.message || 'Failed to add user.' };
+  }
+  return { ok: true, users: res.users, message: res.message };
+}
+
+/**
+ * Updates an existing user's phone number, name, role, or tagged store(s).
+ */
+export async function updatePortalUser(
+  params: Required<Pick<SavePortalUserParams, 'userId'>> & Omit<SavePortalUserParams, 'userId'>
+): Promise<{ ok: boolean; users?: PortalUserRecord[]; message?: string; error?: string }> {
+  const res = await callManagePortalUsers({
+    action: 'update',
+    userId: params.userId,
+    phone: params.phone,
+    fullName: params.fullName?.trim() || '',
+    role: params.role,
+    storeIds: params.role === 'admin' ? [] : params.storeIds,
+  });
+
+  if (!res.ok) {
+    return { ok: false, error: res.message || 'Failed to update user.' };
+  }
+  return { ok: true, users: res.users, message: res.message };
+}
+
+/**
+ * Activates or deactivates a user's portal login access (syncs Auth ban immediately).
+ */
+export async function setPortalUserActive(
   userId: string,
   isActive: boolean
-): Promise<{ ok: boolean; error?: string }> {
-  const { error } = await supabase
-    .from('store_users')
-    .update({ is_active: isActive, updated_at: new Date().toISOString() })
-    .eq('user_id', userId);
+): Promise<{ ok: boolean; users?: PortalUserRecord[]; message?: string; error?: string }> {
+  const res = await callManagePortalUsers({
+    action: 'toggle_active',
+    userId,
+    isActive,
+  });
 
-  if (error) {
-    return { ok: false, error: error.message };
+  if (!res.ok) {
+    return { ok: false, error: res.message || 'Failed to update user status.' };
   }
-  return { ok: true };
+  return { ok: true, users: res.users, message: res.message };
 }
 
 /**
- * Deletes a store user linkage (removes their access to the store portal).
+ * Permanently deletes a user's portal access and phone auth account.
  */
-export async function deleteStoreUser(
+export async function deletePortalUser(
   userId: string
-): Promise<{ ok: boolean; error?: string }> {
-  const { error } = await supabase
-    .from('store_users')
-    .delete()
-    .eq('user_id', userId);
+): Promise<{ ok: boolean; users?: PortalUserRecord[]; message?: string; error?: string }> {
+  const res = await callManagePortalUsers({
+    action: 'delete',
+    userId,
+  });
 
-  if (error) {
-    return { ok: false, error: error.message };
+  if (!res.ok) {
+    return { ok: false, error: res.message || 'Failed to delete user.' };
   }
-  return { ok: true };
+  return { ok: true, users: res.users, message: res.message };
 }

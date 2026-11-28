@@ -11,7 +11,11 @@ import { isSupabaseConfigured, supabase } from './config/supabaseClient';
 import type { StoreMaster } from './domain/types';
 import {
   type UserProfile,
+  canViewTodayDashboard,
   getCurrentUserProfile,
+  getUserDisplayIdentity,
+  getUserRoleBadgeLabel,
+  isSingleStoreLockedUser,
   signOutUser,
 } from './services/authService';
 import { fetchActiveStores } from './services/storeService';
@@ -70,12 +74,15 @@ export const App: React.FC = () => {
       setStoresError(res.error);
     } else {
       let userStores = res.stores;
-      // If store operator, restrict strictly to their assigned store
-      if (user.role === 'store_user' && user.store_id) {
+      // Scope stores by role (RLS also enforces this at the database layer)
+      if (user.role === 'sfm') {
+        const allowed = new Set(user.assigned_store_ids);
+        userStores = userStores.filter((s) => allowed.has(s.id));
+      } else if (isSingleStoreLockedUser(user) && user.store_id) {
         userStores = userStores.filter((s) => s.id === user.store_id);
       }
       setStores(userStores);
-      if (user.role === 'store_user' && user.store_id) {
+      if (isSingleStoreLockedUser(user) && user.store_id) {
         setSelectedStoreId(user.store_id);
       } else if (userStores.length > 0) {
         setSelectedStoreId((prev) =>
@@ -97,7 +104,7 @@ export const App: React.FC = () => {
         }
         setCurrentUser(res.user);
         if (res.user) {
-          setActiveView(res.user.role === 'admin' ? 'dashboard' : 'analytics');
+          setActiveView(canViewTodayDashboard(res.user) ? 'dashboard' : 'analytics');
           await loadStoresForUser(res.user);
           if (!hasUserSavedThemePreference(res.user.user_id)) {
             setShowThemePrompt(true);
@@ -135,7 +142,7 @@ export const App: React.FC = () => {
   const handleLoginSuccess = async (loggedInUser: UserProfile) => {
     setAuthError(null);
     setCurrentUser(loggedInUser);
-    setActiveView(loggedInUser.role === 'admin' ? 'dashboard' : 'analytics');
+    setActiveView(canViewTodayDashboard(loggedInUser) ? 'dashboard' : 'analytics');
     await loadStoresForUser(loggedInUser);
 
     // If the user has not selected their theme preference yet, gently prompt them
@@ -306,8 +313,8 @@ export const App: React.FC = () => {
           </div>
 
           <div className="side-panel-scroll">
-            {/* Admin-only Group 0: Main Dashboard */}
-            {currentUser.role === 'admin' && (
+            {/* Admin & SFM Group 0: Main Dashboard */}
+            {canViewTodayDashboard(currentUser) && (
               <div className={`side-nav-group ${activeView === 'dashboard' ? 'group-active' : ''}`}>
                 <button
                   type="button"
@@ -316,7 +323,11 @@ export const App: React.FC = () => {
                     setActiveView('dashboard');
                     setIsMobileNavOpen(false);
                   }}
-                  title="All Stores Today Dashboard"
+                  title={
+                    currentUser.role === 'sfm'
+                      ? 'Assigned Stores Today Dashboard'
+                      : 'All Stores Today Dashboard'
+                  }
                 >
                   <span className="side-nav-icon" aria-hidden="true">
                     <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -339,7 +350,9 @@ export const App: React.FC = () => {
                     }}
                   >
                     <span className="subnav-dot" />
-                    <span className="side-subnav-label">All Stores (Today)</span>
+                    <span className="side-subnav-label">
+                      {currentUser.role === 'sfm' ? 'My Stores (Today)' : 'All Stores (Today)'}
+                    </span>
                   </button>
                 </div>
               </div>
@@ -557,7 +570,7 @@ export const App: React.FC = () => {
             </div>
           </div>
 
-          {/* Dedicated Side Panel Footer: Store Logins, User Info & Sign Out */}
+          {/* Dedicated Side Panel Footer: User Access, User Info & Sign Out */}
           <div className="side-panel-footer">
             {currentUser.role === 'admin' && (
               <button
@@ -567,8 +580,8 @@ export const App: React.FC = () => {
                   setIsMobileNavOpen(false);
                   setIsStoreLoginsModalOpen(true);
                 }}
-                title="Manage store user accounts and permissions"
-                aria-label="Store Logins"
+                title="Manage mobile OTP user access, roles, and store assignments"
+                aria-label="Manage Users"
               >
                 <svg
                   width="15"
@@ -586,20 +599,31 @@ export const App: React.FC = () => {
                   <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
                   <path d="M16 3.13a4 4 0 0 1 0 7.75" />
                 </svg>
-                <span className="side-store-logins-text">Store Logins</span>
+                <span className="side-store-logins-text">Manage Users</span>
               </button>
             )}
 
-            <div className="side-user-card" title={currentUser.email}>
+            <div className="side-user-card" title={`${getUserDisplayIdentity(currentUser)} (${currentUser.email})`}>
               <div className="side-user-avatar" aria-hidden="true">
-                {currentUser.email.slice(0, 1).toUpperCase()}
+                {getUserDisplayIdentity(currentUser)
+                  .replace(/^\+91\s*/, '')
+                  .slice(0, 1)
+                  .toUpperCase()}
               </div>
               <div className="side-user-details">
-                <span className={`side-user-role-badge ${currentUser.role === 'admin' ? 'role-admin' : 'role-store'}`}>
-                  {currentUser.role === 'admin' ? 'Admin' : currentUser.store_code ?? 'Store'}
+                <span
+                  className={`side-user-role-badge ${
+                    currentUser.role === 'admin'
+                      ? 'role-admin'
+                      : currentUser.role === 'sfm'
+                        ? 'role-sfm'
+                        : 'role-store'
+                  }`}
+                >
+                  {getUserRoleBadgeLabel(currentUser)}
                 </span>
                 <span className="side-user-email" title={currentUser.email}>
-                  {currentUser.email}
+                  {getUserDisplayIdentity(currentUser)}
                 </span>
               </div>
             </div>
@@ -650,9 +674,10 @@ export const App: React.FC = () => {
             </div>
           )}
 
-          {activeView === 'dashboard' && currentUser.role === 'admin' && (
+          {activeView === 'dashboard' && canViewTodayDashboard(currentUser) && (
             <AdminDashboardSection
               stores={stores}
+              isSfmView={currentUser.role === 'sfm'}
               onOpenStoreS2POtp={(storeId) => {
                 setSelectedStoreId(storeId);
                 setActiveView('s2p_otp');
@@ -710,10 +735,11 @@ export const App: React.FC = () => {
             />
           )}
 
-          {/* Superadmin Store Logins Management Modal */}
+          {/* Admin User Access Management Modal */}
           {currentUser.role === 'admin' && (
             <StoreLoginsModal
               stores={stores}
+              currentUserId={currentUser.user_id}
               isOpen={isStoreLoginsModalOpen}
               onClose={() => setIsStoreLoginsModalOpen(false)}
             />

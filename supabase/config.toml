@@ -24,3 +24,6 @@ enable_signup = false
 
 [functions.ingest-orders]
 verify_jwt = true
+
+[functions.manage-portal-users]
+verify_jwt = true

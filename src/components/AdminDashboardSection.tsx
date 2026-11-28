@@ -20,6 +20,7 @@ import { SnapshotButton, type SnapshotStatus } from './SnapshotButton';
 
 interface AdminDashboardSectionProps {
   stores: StoreMaster[];
+  isSfmView?: boolean;
   onOpenStoreS2POtp: (storeId: string) => void;
 }
 
@@ -34,6 +35,7 @@ const PREFERRED_STORE_ORDER = ['TMK7', 'TPH1', 'TPE2', 'TPI4'];
 
 export const AdminDashboardSection: React.FC<AdminDashboardSectionProps> = ({
   stores,
+  isSfmView = false,
   onOpenStoreS2POtp,
 }) => {
   const orderedStores = useMemo(() => {
@@ -251,9 +253,11 @@ export const AdminDashboardSection: React.FC<AdminDashboardSectionProps> = ({
         <div className="flex-row items-center justify-between flex-wrap gap-sm">
           <div>
             <div className="flex-row items-center gap-xs flex-wrap">
-              <span className="admin-summary-pill">All-Store Summary</span>
+              <span className="admin-summary-pill">
+                {isSfmView ? 'SFM Store Summary' : 'All-Store Summary'}
+              </span>
               <h2 className="section-title editorial-serif-heading" style={{ margin: 0 }}>
-                Executive Dashboard — All Stores ({isViewingToday ? 'Today' : formattedSelectedDate})
+                Executive Dashboard — {isSfmView ? 'My Stores' : 'All Stores'} ({isViewingToday ? 'Today' : formattedSelectedDate})
               </h2>
             </div>
             <p className="section-subtitle">

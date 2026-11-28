@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import type { StoreMaster } from '../domain/types';
-import type { UserProfile } from '../services/authService';
+import { type UserProfile, isSingleStoreLockedUser } from '../services/authService';
 import {
   type RiderPerformancePivotResult,
   fetchRiderPerformanceAnalytics,
@@ -374,7 +374,7 @@ export const AnalyticsSection: React.FC<AnalyticsSectionProps> = ({
         <div className="flex-row items-center justify-between gap-md flex-wrap">
           <div className="store-selector-group">
             <span className="field-label">Store:</span>
-            {currentUser?.role === 'store_user' ? (
+            {isSingleStoreLockedUser(currentUser) ? (
               <div className="store-badge-locked flex-row items-center gap-xs">
                 <span className="badge badge-primary">{selectedStore?.store_code}</span>
                 <strong>{selectedStore?.store_name}</strong>

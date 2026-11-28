@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { StoreMaster } from '../domain/types';
-import type { UserProfile } from '../services/authService';
+import { type UserProfile, isSingleStoreLockedUser } from '../services/authService';
 import {
   formatDateToHeader,
   getDateRangeForDays,
@@ -939,7 +939,7 @@ export const S2POtpSection: React.FC<S2POtpSectionProps> = ({
             {/* Store Selector */}
             <div className="store-selector-group mr-md">
               <span className="field-label">Store:</span>
-              {currentUser?.role === 'store_user' ? (
+              {isSingleStoreLockedUser(currentUser) ? (
                 <div className="store-badge-locked flex-row items-center gap-xs">
                   <span className="badge badge-primary">{selectedStore?.store_code}</span>
                   <strong>{selectedStore?.store_name}</strong>

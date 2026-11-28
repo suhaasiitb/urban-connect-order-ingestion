@@ -179,7 +179,46 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
       const userId = userData.user.id;
 
-      // 1. Check if user is active administrator in admin_users
+      // 1. Check phone RBAC portal_users (Admin / SFM / FM)
+      const { data: portalRow, error: portalErr } = await supabaseAdmin
+        .from('portal_users')
+        .select('user_id, phone, role, is_active')
+        .eq('user_id', userId)
+        .eq('is_active', true)
+        .maybeSingle();
+
+      if (!portalErr && portalRow) {
+        if (portalRow.role === 'admin') {
+          return {
+            authenticated: true,
+            isAdmin: true,
+            isStoreUser: false,
+            userId,
+            email: portalRow.phone,
+          };
+        }
+
+        const { data: storeLinks } = await supabaseAdmin
+          .from('portal_user_stores')
+          .select('store_id')
+          .eq('user_id', userId);
+
+        const assignedStoreIds = (storeLinks ?? [])
+          .map((r: { store_id: string }) => r.store_id)
+          .filter(Boolean);
+
+        return {
+          authenticated: true,
+          isAdmin: false,
+          isStoreUser: assignedStoreIds.length > 0,
+          assignedStoreId: assignedStoreIds[0] ?? null,
+          assignedStoreIds,
+          userId,
+          email: portalRow.phone,
+        };
+      }
+
+      // 2. Check legacy active administrator in admin_users
       const { data: adminRow, error: adminErr } = await supabaseAdmin
         .from('admin_users')
         .select('user_id, email, is_active')
@@ -197,7 +236,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
         };
       }
 
-      // 2. Check if user is active store operator in store_users
+      // 3. Check legacy active store operator in store_users
       const { data: storeUserRow, error: storeUserErr } = await supabaseAdmin
         .from('store_users')
         .select('user_id, store_id, email, is_active')
@@ -211,6 +250,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
           isAdmin: false,
           isStoreUser: true,
           assignedStoreId: storeUserRow.store_id,
+          assignedStoreIds: [storeUserRow.store_id],
           userId,
           email: storeUserRow.email,
         };
