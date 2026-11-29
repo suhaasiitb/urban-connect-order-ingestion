@@ -15,6 +15,8 @@ interface RcaOrderRow {
   slotHour?: number;
   riderName: string;
   timeDiffMinutes?: number;
+  lmDistanceMeters?: number | null;
+  lmDistanceKm?: number | null;
   trackingUrl?: string | null;
   status?: string;
 }
@@ -122,6 +124,8 @@ export const OtpBreachRcaModal: React.FC<OtpBreachRcaModalProps> = ({
             slotHour: ord.slotHour,
             riderName: ord.riderName,
             timeDiffMinutes: ord.timeDiffMinutes,
+            lmDistanceMeters: ord.lmDistanceMeters ?? null,
+            lmDistanceKm: ord.lmDistanceKm ?? null,
             trackingUrl: ord.trackingUrl ?? null,
           }));
           setOrders(rows);
@@ -196,19 +200,21 @@ export const OtpBreachRcaModal: React.FC<OtpBreachRcaModalProps> = ({
   };
 
   const showTrackingCol = !isDsrMode;
+  const showDistanceCol = !isDsrMode;
   const slotDescription =
     slotHour !== null ? `Slot ${slotHour} (${formatSlotHourLabel(slotHour)})` : 'All Slots';
   const subtitle = isRangeMode
     ? `${storeCode}${riderName ? ` · ${riderName}` : ''} · ${startDate} → ${endDate}`
     : `${storeCode} · ${formattedDate ?? orderDate} (${orderDate}) · ${slotDescription}`;
-  const totalCols = 5 + (isRangeMode ? 1 : 0) + (showSlotCol ? 1 : 0) + (showTrackingCol ? 1 : 0);
+  const totalCols =
+    5 + (isRangeMode ? 1 : 0) + (showSlotCol ? 1 : 0) + (showTrackingCol ? 1 : 0) + (showDistanceCol ? 1 : 0);
 
   return (
     <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true">
       <div
         className="modal-card otp-breached-modal otp-rca-modal"
         style={{
-          maxWidth: isRangeMode ? '1040px' : showTrackingCol ? '940px' : '820px',
+          maxWidth: isRangeMode ? '1140px' : showTrackingCol ? '1040px' : '820px',
           width: '95vw',
         }}
         onClick={(e) => e.stopPropagation()}
@@ -276,6 +282,7 @@ export const OtpBreachRcaModal: React.FC<OtpBreachRcaModalProps> = ({
                 <th>Order ID</th>
                 {showTrackingCol && <th className="text-center">Tracking URL</th>}
                 {showSlotCol && <th className="text-center">Slot</th>}
+                {showDistanceCol && <th className="text-right">LM Distance</th>}
                 <th className={isDsrMode ? 'text-center' : 'text-right'}>
                   {isDsrMode ? 'Order Status' : 'Time Diff'}
                 </th>
@@ -333,6 +340,19 @@ export const OtpBreachRcaModal: React.FC<OtpBreachRcaModalProps> = ({
                         </td>
                       )}
                       {showSlotCol && <td className="text-center">{ord.slotHour ?? '—'}</td>}
+                      {showDistanceCol && (
+                        <td
+                          className="text-right font-mono"
+                          style={{ whiteSpace: 'nowrap' }}
+                          title={
+                            ord.lmDistanceMeters != null
+                              ? `${ord.lmDistanceMeters.toLocaleString()} m`
+                              : undefined
+                          }
+                        >
+                          {ord.lmDistanceKm != null ? `${ord.lmDistanceKm.toFixed(2)} km` : '—'}
+                        </td>
+                      )}
                       {isDsrMode ? (
                         <td className="text-center" style={{ whiteSpace: 'nowrap' }}>
                           <span className="badge badge-warning">{ord.status || 'RTO_DELIVERED'}</span>
