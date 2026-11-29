@@ -53,6 +53,8 @@ export const OtpBreachRcaModal: React.FC<OtpBreachRcaModalProps> = ({
   const [orders, setOrders] = useState<RcaOrderRow[]>([]);
   const [draftRcas, setDraftRcas] = useState<Record<string, string>>({});
   const [initialRcas, setInitialRcas] = useState<Record<string, string>>({});
+  const [draftRemarks, setDraftRemarks] = useState<Record<string, string>>({});
+  const [initialRemarks, setInitialRemarks] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -101,6 +103,8 @@ export const OtpBreachRcaModal: React.FC<OtpBreachRcaModalProps> = ({
           }
           setDraftRcas(rcaMap);
           setInitialRcas(rcaMap);
+          setDraftRemarks({});
+          setInitialRemarks({});
         }
       } else {
         const res = await fetchOtpBreachedOrders({
@@ -117,6 +121,8 @@ export const OtpBreachRcaModal: React.FC<OtpBreachRcaModalProps> = ({
           setOrders([]);
           setDraftRcas({});
           setInitialRcas({});
+          setDraftRemarks({});
+          setInitialRemarks({});
         } else {
           const rows: RcaOrderRow[] = res.orders.map((ord) => ({
             orderId: ord.orderId,
@@ -130,11 +136,15 @@ export const OtpBreachRcaModal: React.FC<OtpBreachRcaModalProps> = ({
           }));
           setOrders(rows);
           const rcaMap: Record<string, string> = {};
+          const remarksMap: Record<string, string> = {};
           for (const ord of res.orders) {
             rcaMap[ord.orderId] = ord.otpBreachRca ?? '';
+            remarksMap[ord.orderId] = ord.otpBreachRemarks ?? '';
           }
           setDraftRcas(rcaMap);
           setInitialRcas(rcaMap);
+          setDraftRemarks(remarksMap);
+          setInitialRemarks(remarksMap);
         }
       }
       setLoading(false);
@@ -148,19 +158,33 @@ export const OtpBreachRcaModal: React.FC<OtpBreachRcaModalProps> = ({
   }, [isOpen, storeId, orderDate, startDate, endDate, riderName, slotHour, isDsrMode]);
 
   const dirtyUpdates = useMemo(() => {
-    const changes: Array<{ orderId: string; rca: string | null }> = [];
+    const changes: Array<{ orderId: string; rca: string | null; remarks?: string | null }> = [];
     for (const ord of orders) {
       const currentVal = draftRcas[ord.orderId] ?? '';
       const origVal = initialRcas[ord.orderId] ?? '';
-      if (currentVal !== origVal) {
-        changes.push({
-          orderId: ord.orderId,
-          rca: currentVal || null,
-        });
+      const currentRemark = (draftRemarks[ord.orderId] ?? '').trim();
+      const origRemark = (initialRemarks[ord.orderId] ?? '').trim();
+
+      const rcaChanged = currentVal !== origVal;
+      const remarkChanged = !isDsrMode && currentRemark !== origRemark;
+
+      if (rcaChanged || remarkChanged) {
+        changes.push(
+          isDsrMode
+            ? {
+                orderId: ord.orderId,
+                rca: currentVal || null,
+              }
+            : {
+                orderId: ord.orderId,
+                rca: currentVal || null,
+                remarks: currentRemark || null,
+              }
+        );
       }
     }
     return changes;
-  }, [orders, draftRcas, initialRcas]);
+  }, [orders, draftRcas, initialRcas, draftRemarks, initialRemarks, isDsrMode]);
 
   const filledCount = useMemo(() => {
     return orders.filter((o) => Boolean((draftRcas[o.orderId] ?? '').trim())).length;
@@ -172,6 +196,15 @@ export const OtpBreachRcaModal: React.FC<OtpBreachRcaModalProps> = ({
     setSaveMessage(null);
     setError(null);
     setDraftRcas((prev) => ({
+      ...prev,
+      [orderId]: val,
+    }));
+  };
+
+  const handleRemarksChange = (orderId: string, val: string) => {
+    setSaveMessage(null);
+    setError(null);
+    setDraftRemarks((prev) => ({
       ...prev,
       [orderId]: val,
     }));
@@ -194,6 +227,14 @@ export const OtpBreachRcaModal: React.FC<OtpBreachRcaModalProps> = ({
     }
 
     setInitialRcas({ ...draftRcas });
+    if (!isDsrMode) {
+      const normalizedRemarks: Record<string, string> = {};
+      for (const ord of orders) {
+        normalizedRemarks[ord.orderId] = (draftRemarks[ord.orderId] ?? '').trim();
+      }
+      setDraftRemarks(normalizedRemarks);
+      setInitialRemarks(normalizedRemarks);
+    }
     setSaveMessage(`Saved ${dirtyUpdates.length} RCA update${dirtyUpdates.length === 1 ? '' : 's'} to database.`);
     setSaving(false);
     onSaved?.();
@@ -201,20 +242,26 @@ export const OtpBreachRcaModal: React.FC<OtpBreachRcaModalProps> = ({
 
   const showTrackingCol = !isDsrMode;
   const showDistanceCol = !isDsrMode;
+  const showRemarksCol = !isDsrMode;
   const slotDescription =
     slotHour !== null ? `Slot ${slotHour} (${formatSlotHourLabel(slotHour)})` : 'All Slots';
   const subtitle = isRangeMode
     ? `${storeCode}${riderName ? ` · ${riderName}` : ''} · ${startDate} → ${endDate}`
     : `${storeCode} · ${formattedDate ?? orderDate} (${orderDate}) · ${slotDescription}`;
   const totalCols =
-    5 + (isRangeMode ? 1 : 0) + (showSlotCol ? 1 : 0) + (showTrackingCol ? 1 : 0) + (showDistanceCol ? 1 : 0);
+    5 +
+    (isRangeMode ? 1 : 0) +
+    (showSlotCol ? 1 : 0) +
+    (showTrackingCol ? 1 : 0) +
+    (showDistanceCol ? 1 : 0) +
+    (showRemarksCol ? 1 : 0);
 
   return (
     <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true">
       <div
         className="modal-card otp-breached-modal otp-rca-modal"
         style={{
-          maxWidth: isRangeMode ? '1140px' : showTrackingCol ? '1040px' : '820px',
+          maxWidth: isRangeMode ? '1320px' : showTrackingCol ? '1240px' : '820px',
           width: '95vw',
         }}
         onClick={(e) => e.stopPropagation()}
@@ -286,7 +333,8 @@ export const OtpBreachRcaModal: React.FC<OtpBreachRcaModalProps> = ({
                 <th className={isDsrMode ? 'text-center' : 'text-right'}>
                   {isDsrMode ? 'Order Status' : 'Time Diff'}
                 </th>
-                <th style={{ minWidth: '240px' }}>RCA</th>
+                <th style={{ minWidth: '220px' }}>RCA</th>
+                {showRemarksCol && <th style={{ minWidth: '210px' }}>Remarks</th>}
               </tr>
             </thead>
             <tbody>
@@ -378,6 +426,20 @@ export const OtpBreachRcaModal: React.FC<OtpBreachRcaModalProps> = ({
                           ))}
                         </select>
                       </td>
+                      {showRemarksCol && (
+                        <td>
+                          <input
+                            type="text"
+                            aria-label={`Remarks for order ${ord.orderId}`}
+                            className="otp-rca-remarks-input"
+                            placeholder="Enter custom remarks..."
+                            maxLength={300}
+                            value={draftRemarks[ord.orderId] ?? ''}
+                            onChange={(e) => handleRemarksChange(ord.orderId, e.target.value)}
+                            disabled={saving}
+                          />
+                        </td>
+                      )}
                     </tr>
                   );
                 })

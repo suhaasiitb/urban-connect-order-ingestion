@@ -83,6 +83,7 @@ describe('Store Users & Store Scoping Verification (PGlite)', () => {
       '20261125000001_clear_tpe2_rider_shifts.sql',
       '20261125000002_add_bto_to_rider_performance_rpc.sql',
       '20261128000001_phone_otp_rbac.sql',
+      '20261129000003_add_otp_breach_remarks_to_orders.sql',
     ];
 
     for (const file of migrationFiles) {
@@ -421,19 +422,48 @@ describe('Store Users & Store Scoping Verification (PGlite)', () => {
       );
     `);
 
-    // 1. TMK7 operator saves valid RCA via RPC
+    // 1. TMK7 operator saves valid RCA and custom Remarks via RPC
     await db.exec(`SET ROLE authenticated; SET request.jwt.claim.sub = '${TMK7_USER_ID}';`);
     const saveRes = await db.query<{ save_otp_breach_rcas: number }>(
       `SELECT public.save_otp_breach_rcas('${tmk7StoreId}'::uuid, $1::jsonb)`,
-      [JSON.stringify([{ order_id: 'ORD-RCA-1', rca: 'Traffic Issue' }])]
+      [
+        JSON.stringify([
+          {
+            order_id: 'ORD-RCA-1',
+            rca: 'Traffic Issue',
+            remarks: 'Road blocked near Sinhagad signal',
+          },
+        ]),
+      ]
     );
     expect(saveRes.rows[0].save_otp_breach_rcas).toBe(1);
 
-    const rowRes = await db.query<{ otp_breach_rca: string | null; otp_breach_rca_updated_by: string | null }>(
-      `SELECT otp_breach_rca, otp_breach_rca_updated_by FROM public.orders WHERE store_id = '${tmk7StoreId}' AND order_id = 'ORD-RCA-1'`
+    const rowRes = await db.query<{
+      otp_breach_rca: string | null;
+      otp_breach_remarks: string | null;
+      otp_breach_rca_updated_by: string | null;
+    }>(
+      `SELECT otp_breach_rca, otp_breach_remarks, otp_breach_rca_updated_by FROM public.orders WHERE store_id = '${tmk7StoreId}' AND order_id = 'ORD-RCA-1'`
     );
     expect(rowRes.rows[0].otp_breach_rca).toBe('Traffic Issue');
+    expect(rowRes.rows[0].otp_breach_remarks).toBe('Road blocked near Sinhagad signal');
     expect(rowRes.rows[0].otp_breach_rca_updated_by).toBe(TMK7_USER_ID);
+
+    // Updating RCA alone preserves existing remarks when remarks key is omitted
+    await db.query(
+      `SELECT public.save_otp_breach_rcas('${tmk7StoreId}'::uuid, $1::jsonb)`,
+      [JSON.stringify([{ order_id: 'ORD-RCA-1', rca: 'Bike Issue' }])]
+    );
+    const preservedRemarks = await db.query<{
+      otp_breach_rca: string | null;
+      otp_breach_remarks: string | null;
+    }>(
+      `SELECT otp_breach_rca, otp_breach_remarks FROM public.orders WHERE store_id = '${tmk7StoreId}' AND order_id = 'ORD-RCA-1'`
+    );
+    expect(preservedRemarks.rows[0]).toEqual({
+      otp_breach_rca: 'Bike Issue',
+      otp_breach_remarks: 'Road blocked near Sinhagad signal',
+    });
 
     // 2. Invalid RCA value rejected by check constraint
     await expect(

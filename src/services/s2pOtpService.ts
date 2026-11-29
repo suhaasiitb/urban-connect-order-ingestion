@@ -1035,6 +1035,7 @@ export interface OtpBreachedOrderRecord {
   lmDistanceKm?: number | null;
   trackingUrl?: string | null;
   otpBreachRca?: string | null;
+  otpBreachRemarks?: string | null;
   otpBreachRcaUpdatedAt?: string | null;
 }
 
@@ -1143,13 +1144,14 @@ export async function fetchOtpBreachedOrders(params: {
       distance_meters?: number | null;
       tracking_url?: string | null;
       otp_breach_rca?: string | null;
+      otp_breach_remarks?: string | null;
       otp_breach_rca_updated_at?: string | null;
     };
 
     const { rows: rawRows, error } = await fetchPaginatedOrderRows<RawOtpRow>((from, to) => {
       let query = supabase
         .from('orders')
-        .select('order_id, order_date, rider_name, rider_number, slot_hour, arrival_eta_minutes, actual_arrival_minutes, lm_distance, distance_meters, tracking_url, otp_breach_rca, otp_breach_rca_updated_at')
+        .select('order_id, order_date, rider_name, rider_number, slot_hour, arrival_eta_minutes, actual_arrival_minutes, lm_distance, distance_meters, tracking_url, otp_breach_rca, otp_breach_remarks, otp_breach_rca_updated_at')
         .eq('store_id', storeId)
         .eq('otp_plus_3_performance', 'OTP Breached')
         .gte('order_date', rangeStart)
@@ -1194,6 +1196,7 @@ export async function fetchOtpBreachedOrders(params: {
         lmDistanceKm: computeLmDistanceKm(r.lm_distance, r.distance_meters),
         trackingUrl: normalizeTrackingUrl(r.tracking_url),
         otpBreachRca: r.otp_breach_rca ? String(r.otp_breach_rca) : null,
+        otpBreachRemarks: r.otp_breach_remarks ? String(r.otp_breach_remarks) : null,
         otpBreachRcaUpdatedAt: r.otp_breach_rca_updated_at ? String(r.otp_breach_rca_updated_at) : null,
       };
     });
@@ -1221,17 +1224,23 @@ export async function fetchOtpBreachedOrders(params: {
 async function saveOrderRcaViaRpc(
   rpcName: 'save_otp_breach_rcas' | 'save_dsr_rcas',
   storeId: string,
-  updates: Array<{ orderId: string; rca: string | null }>
+  updates: Array<{ orderId: string; rca: string | null; remarks?: string | null }>
 ): Promise<{ ok: boolean; updatedCount?: number; error?: string }> {
   if (!storeId || !updates.length) {
     return { ok: true, updatedCount: 0 };
   }
 
   try {
-    const payload = updates.map((u) => ({
-      order_id: u.orderId,
-      rca: u.rca ? u.rca.trim() : null,
-    }));
+    const payload = updates.map((u) => {
+      const item: Record<string, string | null> = {
+        order_id: u.orderId,
+        rca: u.rca ? u.rca.trim() : null,
+      };
+      if ('remarks' in u) {
+        item.remarks = u.remarks ? u.remarks.trim() : null;
+      }
+      return item;
+    });
 
     const { data, error } = await supabase.rpc(rpcName, {
       p_store_id: storeId,
@@ -1359,7 +1368,7 @@ export async function fetchDsrRtoOrders(params: {
  */
 export async function saveOtpBreachRcas(params: {
   storeId: string;
-  updates: Array<{ orderId: string; rca: string | null }>;
+  updates: Array<{ orderId: string; rca: string | null; remarks?: string | null }>;
 }): Promise<{ ok: boolean; updatedCount?: number; error?: string }> {
   return saveOrderRcaViaRpc('save_otp_breach_rcas', params.storeId, params.updates);
 }

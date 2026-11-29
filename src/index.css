@@ -12952,9 +12952,16 @@ html[data-theme="dark"] .otp-breach-trigger:hover {
 
 .otp-rca-select {
   width: 100%;
-  min-width: 220px;
+  min-width: 205px;
   font-size: 0.82rem;
   padding: 0.35rem 0.55rem;
+}
+
+.otp-rca-remarks-input {
+  width: 100%;
+  min-width: 190px;
+  font-size: 0.82rem !important;
+  padding: 0.35rem 0.55rem !important;
 }
 
 html[data-theme="dark"] .otp-rca-trigger {

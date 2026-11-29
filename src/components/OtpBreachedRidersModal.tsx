@@ -238,6 +238,11 @@ export const OtpBreachedRidersModal: React.FC<OtpBreachedRidersModalProps> = ({
                       ) : (
                         <span className="text-muted text-xs">Not Tagged</span>
                       )}
+                      {ord.otpBreachRemarks && (
+                        <div className="text-xs text-muted" style={{ marginTop: '0.2rem' }} title={ord.otpBreachRemarks}>
+                          Note: {ord.otpBreachRemarks}
+                        </div>
+                      )}
                     </td>
                   </tr>
                 ))
