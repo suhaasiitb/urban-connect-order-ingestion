@@ -81,6 +81,10 @@ export const OtpBreachedRidersModal: React.FC<OtpBreachedRidersModalProps> = ({
     return set.size;
   }, [orders]);
 
+  const rcaTaggedCount = useMemo(() => {
+    return orders.filter((o) => Boolean(o.otpBreachRca && o.otpBreachRca.trim())).length;
+  }, [orders]);
+
   if (!isOpen) return null;
 
   const slotDescription =
@@ -91,13 +95,13 @@ export const OtpBreachedRidersModal: React.FC<OtpBreachedRidersModalProps> = ({
     : `${storeCode} · ${formattedDate ?? orderDate} (${orderDate}) · ${slotDescription}`;
 
   const showSlotCol = slotHour === null;
-  const totalCols = 7 + (isRangeMode ? 1 : 0) + (showSlotCol ? 1 : 0);
+  const totalCols = 9 + (isRangeMode ? 1 : 0) + (showSlotCol ? 1 : 0);
 
   return (
     <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true">
       <div
         className="modal-card otp-breached-modal"
-        style={{ maxWidth: isRangeMode ? '940px' : '860px', width: '95vw' }}
+        style={{ maxWidth: isRangeMode ? '1140px' : '1060px', width: '95vw' }}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header flex-row items-center justify-between gap-sm">
@@ -132,6 +136,9 @@ export const OtpBreachedRidersModal: React.FC<OtpBreachedRidersModalProps> = ({
               {loading ? '...' : `${distinctRidersCount} ${distinctRidersCount === 1 ? 'Rider' : 'Riders'}`}
             </span>
           )}
+          <span className="badge badge-neutral">
+            {loading ? '...' : `${rcaTaggedCount} / ${orders.length} RCA Tagged`}
+          </span>
           <span className="text-xs text-muted">
             Time Difference = Arrival Time ETA − Actual Arrival Time (negative = late)
           </span>
@@ -152,10 +159,12 @@ export const OtpBreachedRidersModal: React.FC<OtpBreachedRidersModalProps> = ({
                 <th>Rider Name</th>
                 <th>Rider Number</th>
                 <th>Order ID</th>
+                <th className="text-center">Tracking URL</th>
                 {showSlotCol && <th className="text-center">Slot</th>}
                 <th className="text-right">Arrival ETA (min)</th>
                 <th className="text-right">Actual Arrival (min)</th>
                 <th className="text-right">Time Diff (ETA − Actual)</th>
+                <th style={{ minWidth: '170px' }}>RCA</th>
               </tr>
             </thead>
             <tbody>
@@ -183,11 +192,40 @@ export const OtpBreachedRidersModal: React.FC<OtpBreachedRidersModalProps> = ({
                     <td className="font-semibold">{ord.riderName}</td>
                     <td className="font-mono text-xs">{ord.riderNumber || '—'}</td>
                     <td className="font-mono text-xs">{ord.orderId}</td>
+                    <td className="text-center" style={{ whiteSpace: 'nowrap' }}>
+                      {ord.trackingUrl ? (
+                        <a
+                          href={ord.trackingUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title={ord.trackingUrl}
+                          style={{
+                            color: 'var(--accent-blue, #3b82f6)',
+                            textDecoration: 'underline',
+                            fontWeight: 500,
+                            fontSize: '0.78rem',
+                          }}
+                        >
+                          Track Order ↗
+                        </a>
+                      ) : (
+                        <span className="text-muted text-xs">—</span>
+                      )}
+                    </td>
                     {showSlotCol && <td className="text-center">{ord.slotHour}</td>}
                     <td className="text-right font-mono">{ord.arrivalEtaMinutes.toFixed(2)}</td>
                     <td className="text-right font-mono">{ord.actualArrivalMinutes.toFixed(2)}</td>
                     <td className="text-right font-mono font-bold text-red">
                       {ord.timeDiffMinutes.toFixed(2)} min
+                    </td>
+                    <td>
+                      {ord.otpBreachRca ? (
+                        <span className="badge badge-neutral" style={{ whiteSpace: 'nowrap' }}>
+                          {ord.otpBreachRca}
+                        </span>
+                      ) : (
+                        <span className="text-muted text-xs">Not Tagged</span>
+                      )}
                     </td>
                   </tr>
                 ))
