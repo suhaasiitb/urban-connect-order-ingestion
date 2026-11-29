@@ -330,6 +330,181 @@ export function classifyAbuseFlag(val: unknown): DnrAbuseFlag {
 }
 
 /**
+ * Canonicalizes an Amazon order_id for matching between DNR files (often lacking `QC_`)
+ * and ingested orders (which often carry a `QC_` prefix like `QC_405-2853124-8797901`).
+ */
+export function canonicalDnrOrderId(rawOrderId: string | null | undefined): string {
+  return String(rawOrderId ?? '')
+    .trim()
+    .replace(/^qc_/i, '')
+    .toLowerCase();
+}
+
+/**
+ * Generates candidate `orders.order_id` values to query in Supabase for a given DNR order_id.
+ */
+export function getOrderIdLookupCandidates(rawOrderId: string | null | undefined): string[] {
+  const trimmed = String(rawOrderId ?? '').trim();
+  if (!trimmed) return [];
+  const stripped = trimmed.replace(/^qc_/i, '').trim();
+  const candidates = new Set<string>([trimmed]);
+  if (stripped) {
+    candidates.add(stripped);
+    candidates.add(`QC_${stripped}`);
+  }
+  return Array.from(candidates);
+}
+
+/**
+ * Returns true if a DNR record lacks a real mapped rider name (e.g. DNR export without Ride Name).
+ */
+export function needsRiderResolution(
+  record: Pick<DnrRecord, 'riderName' | 'normalizedRiderName'>
+): boolean {
+  const name = String(record.riderName ?? '').trim();
+  const norm = String(record.normalizedRiderName ?? '').trim().toLowerCase();
+  if (!name || !norm) return true;
+  if (name.toLowerCase() === 'unassigned rider' || norm === 'unassigned rider') return true;
+  if (/^rider\s*\(\s*dp:/i.test(name) || norm.startsWith('dp:')) return true;
+  return false;
+}
+
+/**
+ * Maps missing DNR rider names using ingested order rows (`order_id`, `rider_name`, `store_code`).
+ * Handles both exact order IDs and `QC_`-prefixed order IDs while preferring matching `siteCode`.
+ */
+export function applyOrderRiderMatches(
+  records: DnrRecord[],
+  orderRows: Array<{
+    order_id?: string | null;
+    rider_name?: string | null;
+    store_code?: string | null;
+  }>
+): {
+  records: DnrRecord[];
+  resolvedCount: number;
+  unresolvedCount: number;
+} {
+  const byStoreAndOrder = new Map<string, { riderName: string; storeCode: string }>();
+  const byOrderOnly = new Map<string, { riderName: string; storeCode: string }>();
+
+  for (const row of orderRows) {
+    const canonId = canonicalDnrOrderId(row.order_id);
+    const cleaned = cleanRiderDisplayName(row.rider_name);
+    const normName = normalizeRiderName(cleaned);
+    if (!canonId || !cleaned || !normName) continue;
+
+    const storeCode = String(row.store_code ?? '').trim().toUpperCase();
+    const entry = { riderName: cleaned, storeCode };
+    if (storeCode) {
+      byStoreAndOrder.set(`${storeCode}::${canonId}`, entry);
+    }
+    if (!byOrderOnly.has(canonId)) {
+      byOrderOnly.set(canonId, entry);
+    }
+  }
+
+  let resolvedCount = 0;
+  let unresolvedCount = 0;
+
+  const updated = records.map((rec) => {
+    if (!needsRiderResolution(rec)) {
+      return rec;
+    }
+
+    const canonId = canonicalDnrOrderId(rec.orderId);
+    const normSite = String(rec.siteCode ?? '').trim().toUpperCase();
+    const match =
+      (normSite && normSite !== 'STORE'
+        ? byStoreAndOrder.get(`${normSite}::${canonId}`)
+        : undefined) ?? byOrderOnly.get(canonId);
+
+    if (!match) {
+      unresolvedCount += 1;
+      return rec;
+    }
+
+    resolvedCount += 1;
+    return {
+      ...rec,
+      siteCode:
+        (!normSite || normSite === 'STORE') && match.storeCode
+          ? match.storeCode
+          : rec.siteCode,
+      riderName: match.riderName,
+      normalizedRiderName: normalizeRiderName(match.riderName),
+    };
+  });
+
+  return {
+    records: updated,
+    resolvedCount,
+    unresolvedCount,
+  };
+}
+
+/**
+ * Looks up rider names in Supabase `public.orders` for DNR records missing Ride Name.
+ * Gracefully leaves records unchanged if offline or if orders haven't been ingested yet.
+ */
+export async function resolveDnrRecordsWithOrders(records: DnrRecord[]): Promise<{
+  records: DnrRecord[];
+  resolvedCount: number;
+  unresolvedCount: number;
+}> {
+  const unresolvedRecords = records.filter((r) => needsRiderResolution(r) && Boolean(r.orderId));
+  if (unresolvedRecords.length === 0) {
+    return { records, resolvedCount: 0, unresolvedCount: 0 };
+  }
+
+  const candidateSet = new Set<string>();
+  for (const rec of unresolvedRecords) {
+    for (const cand of getOrderIdLookupCandidates(rec.orderId)) {
+      candidateSet.add(cand);
+    }
+  }
+
+  const allCandidates = Array.from(candidateSet);
+  if (allCandidates.length === 0) {
+    return {
+      records,
+      resolvedCount: 0,
+      unresolvedCount: unresolvedRecords.length,
+    };
+  }
+
+  type MatchedOrderRow = {
+    order_id: string | null;
+    rider_name: string | null;
+    store_code: string | null;
+  };
+  const fetchedRows: MatchedOrderRow[] = [];
+
+  try {
+    const CHUNK_SIZE = 80;
+    for (let i = 0; i < allCandidates.length; i += CHUNK_SIZE) {
+      const chunk = allCandidates.slice(i, i + CHUNK_SIZE);
+      const { data, error } = await supabase
+        .from('orders')
+        .select('order_id, rider_name, store_code')
+        .in('order_id', chunk);
+
+      if (error) {
+        console.warn('Supabase DNR order_id rider lookup warning:', error.message);
+        break;
+      }
+      if (Array.isArray(data) && data.length > 0) {
+        fetchedRows.push(...(data as MatchedOrderRow[]));
+      }
+    }
+  } catch (err) {
+    console.warn('Supabase DNR order_id rider lookup note (using fallback):', err);
+  }
+
+  return applyOrderRiderMatches(records, fetchedRows);
+}
+
+/**
  * Parses and validates an uploaded DNR file (.csv or .xlsx).
  */
 export function parseDnrFile(params: {
@@ -394,7 +569,7 @@ export function parseDnrFile(params: {
     const orderDateKey = findKey([/order[_\s]*date/i, /^date$/i]);
     const siteKey = findKey([/site[_\s]*code/i, /^store/i, /^site/i]);
     const dpIdKey = findKey([/dp[_\s]*id/i, /rider[_\s]*id/i]);
-    const orderIdKey = findKey([/^order[_\s]*id$/i, /order[_\s]*id/i, /tracking/i]);
+    const orderIdKey = findKey([/^order[_\s]*id$/i, /order[_\s]*id/i, /^orderid$/i, /tracking/i]);
     const riderNameKey = findKey([/ride[_\s]*name/i, /rider[_\s]*name/i, /^name$/i]);
     const markedDelKey = findKey([/marked[_\s]*del/i, /marked[_\s]*from/i, /source/i]);
     const abuseKey = findKey([/abuse[_\s]*flag/i, /^abuse$/i, /^flag$/i]);
@@ -408,7 +583,7 @@ export function parseDnrFile(params: {
         total_rows: rawRows.length,
         valid_records: [],
         errors: [
-          `File does not contain expected DNR columns (e.g. "order_id", "site_code", "Ride Name", "abuse_flag"). Found headers: ${sampleKeys.join(', ')}`,
+          `File does not contain expected DNR columns (e.g. "order_id", "site_code", "abuse_flag"). Found headers: ${sampleKeys.join(', ')}`,
         ],
         warnings: [],
         siteCodesFound: [],
@@ -424,17 +599,19 @@ export function parseDnrFile(params: {
       const row = rawRows[i];
 
       const rawOrderId = orderIdKey ? String(row[orderIdKey] ?? '').trim() : '';
-      if (!rawOrderId && !dpIdKey && !riderNameKey) continue;
+      const rawSite = siteKey ? String(row[siteKey] ?? '').trim().toUpperCase() : '';
+      const rawDpId = dpIdKey ? String(row[dpIdKey] ?? '').trim() : '';
+      const rawName = riderNameKey ? String(row[riderNameKey] ?? '').trim() : '';
+
+      if (!rawOrderId && !rawDpId && !rawName) continue;
 
       const orderId = rawOrderId || `DNR-ROW-${i + 1}-${Date.now()}`;
-      const rawSite = siteKey ? String(row[siteKey] ?? '').trim().toUpperCase() : '';
       const siteCode = rawSite || targetSiteCode || 'STORE';
       if (siteCode) siteCodesSet.add(siteCode);
 
-      const rawDpId = dpIdKey ? String(row[dpIdKey] ?? '').trim() : '';
-      const rawName = riderNameKey ? String(row[riderNameKey] ?? '').trim() : '';
-      const riderName = rawName || (rawDpId ? `Rider (DP: ${rawDpId})` : 'Unassigned Rider');
-      const normalizedRiderName = normalizeRiderName(rawName) || (rawDpId ? `dp:${rawDpId}` : '');
+      const cleanedRawName = cleanRiderDisplayName(rawName);
+      const riderName = cleanedRawName || (rawDpId ? `Rider (DP: ${rawDpId})` : 'Unassigned Rider');
+      const normalizedRiderName = normalizeRiderName(cleanedRawName) || (rawDpId ? `dp:${rawDpId}` : '');
 
       const abuseFlag = classifyAbuseFlag(abuseKey ? row[abuseKey] : 'Non_abusive');
 
@@ -583,16 +760,44 @@ export async function saveDnrRecords(params: {
       if (r.siteCode) storesSet.add(r.siteCode.toUpperCase());
     }
   }
-  const uniqueRecords = Array.from(uniqueBatchMap.values());
-  const storesUpdated = Array.from(storesSet).sort();
+  // Resolve missing rider names via order_id -> public.orders before saving
+  const rawUniqueRecords = Array.from(uniqueBatchMap.values());
+  const { records: resolvedBatch } = await resolveDnrRecordsWithOrders(rawUniqueRecords);
+
+  // Merge existing localStorage rider names when incoming row is still unresolved
+  const existingLocalMap = new Map<string, DnrRecord>();
+  try {
+    for (const r of getAllMasterDnrRecords()) {
+      existingLocalMap.set(r.orderId, r);
+    }
+  } catch {
+    // ignore
+  }
+
+  const uniqueRecords = resolvedBatch.map((r) => {
+    if (needsRiderResolution(r)) {
+      const prev = existingLocalMap.get(r.orderId);
+      if (prev && !needsRiderResolution(prev)) {
+        return {
+          ...r,
+          riderName: prev.riderName,
+          normalizedRiderName: prev.normalizedRiderName,
+          dpId: r.dpId || prev.dpId,
+        };
+      }
+    }
+    return r;
+  });
+
+  const resolvedStoresSet = new Set<string>(storesSet);
+  for (const r of uniqueRecords) {
+    if (r.siteCode) resolvedStoresSet.add(r.siteCode.toUpperCase());
+  }
+  const storesUpdated = Array.from(resolvedStoresSet).sort();
 
   // 1. Merge into existing master records in localStorage
   try {
-    const existing = getAllMasterDnrRecords();
-    const orderIdMap = new Map<string, DnrRecord>();
-    for (const r of existing) {
-      orderIdMap.set(r.orderId, r);
-    }
+    const orderIdMap = new Map<string, DnrRecord>(existingLocalMap);
     for (const r of uniqueRecords) {
       orderIdMap.set(r.orderId, {
         ...r,
@@ -1051,6 +1256,40 @@ export async function fetchDnrSummaryForStore(siteCode: string): Promise<StoreDn
     }
   } catch (err) {
     console.warn('Supabase store_dnr_resolutions sync note (using local cache):', err);
+  }
+
+  // Retroactively resolve any DNR records for this store that are still missing Ride Name
+  // (e.g. if DNR was uploaded before orders were ingested)
+  try {
+    const currentMaster = getAllMasterDnrRecords();
+    const storeUnresolved = currentMaster.filter(
+      (r) => r.siteCode.trim().toUpperCase() === normSite && needsRiderResolution(r)
+    );
+    if (storeUnresolved.length > 0) {
+      const { records: patchedRecords, resolvedCount } = await resolveDnrRecordsWithOrders(storeUnresolved);
+      if (resolvedCount > 0) {
+        const newlyResolved = patchedRecords.filter((r) => !needsRiderResolution(r));
+        const byOrderId = new Map(newlyResolved.map((r) => [r.orderId, r]));
+
+        const updatedMaster = currentMaster.map((r) => byOrderId.get(r.orderId) ?? r);
+        localStorage.setItem(LOCAL_STORAGE_DNR_MASTER_KEY, JSON.stringify(updatedMaster));
+
+        await Promise.all(
+          newlyResolved.map((r) =>
+            supabase
+              .from('store_dnr_records')
+              .update({
+                rider_name: r.riderName,
+                normalized_name: r.normalizedRiderName,
+                site_code: r.siteCode,
+              })
+              .eq('order_id', r.orderId)
+          )
+        );
+      }
+    }
+  } catch (err) {
+    console.warn('Supabase retroactive DNR order_id rider resolution note:', err);
   }
 
   return getDnrSummaryForStore(normSite);

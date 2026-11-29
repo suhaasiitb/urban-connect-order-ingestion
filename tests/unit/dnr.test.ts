@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import * as XLSX from 'xlsx';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 class LocalStorageMock {
@@ -26,10 +27,14 @@ import {
   INITIAL_SEED_DNR_RECORDS,
   LOCAL_STORAGE_DNR_LAST_UPLOAD_KEY,
   DNR_RESOLUTION_OPTIONS,
+  applyOrderRiderMatches,
+  canonicalDnrOrderId,
   classifyAbuseFlag,
   getAllMasterDnrRecords,
   getAllDnrResolutions,
   getDnrSummaryForStore,
+  getOrderIdLookupCandidates,
+  needsRiderResolution,
   parseDnrFile,
   saveDnrRecords,
   saveDnrResolution,
@@ -409,6 +414,106 @@ describe('DNR (Delivery Not Received) Service Suite', () => {
       // History retains both records
       expect(sehbudi?.resolutionHistory?.length).toBeGreaterThanOrEqual(2);
       expect(sehbudi?.resolutionHistory?.some((h) => h.resolution === 'Given Warning to Rider')).toBe(true);
+    });
+  });
+
+  describe('8. Order ID -> Rider Mapping When Ride Name Column Is Absent', () => {
+    it('generates canonical keys and QC_ lookup candidates cleanly', () => {
+      expect(canonicalDnrOrderId('405-2853124-8797901')).toBe('405-2853124-8797901');
+      expect(canonicalDnrOrderId('QC_405-2853124-8797901')).toBe('405-2853124-8797901');
+      expect(getOrderIdLookupCandidates('405-2853124-8797901')).toEqual([
+        '405-2853124-8797901',
+        'QC_405-2853124-8797901',
+      ]);
+      expect(getOrderIdLookupCandidates('QC_405-2853124-8797901')).toEqual([
+        'QC_405-2853124-8797901',
+        '405-2853124-8797901',
+      ]);
+    });
+
+    it('parses a DNR workbook without Ride Name and maps riders via order_id for Rider Performance highlighting', async () => {
+      const ws = XLSX.utils.json_to_sheet([
+        {
+          week: 48,
+          order_date: '2026-11-28',
+          site_code: 'TMK7',
+          order_id: '405-2853124-8797901',
+          abuse_flag: 'Non_abusive',
+        },
+        {
+          week: 48,
+          order_date: '2026-11-28',
+          site_code: 'TMK7',
+          order_id: 'QC_402-0807645-9121917',
+          abuse_flag: 'Potential_abuse',
+        },
+        {
+          week: 48,
+          order_date: '2026-11-28',
+          site_code: 'TMK7',
+          order_id: '408-9999999-0000000',
+          abuse_flag: 'Non_abusive',
+        },
+      ]);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'DNR');
+      const buf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+
+      const parsed = parseDnrFile({
+        fileBytes: buf,
+        filename: 'dnr_without_rider_name.xlsx',
+        targetSiteCode: 'TMK7',
+      });
+
+      expect(parsed.is_valid).toBe(true);
+      expect(parsed.valid_records).toHaveLength(3);
+      expect(parsed.valid_records.every((r) => needsRiderResolution(r))).toBe(true);
+
+      // Simulate matching against public.orders rows (which commonly have QC_ prefix & trailing asterisk)
+      const matched = applyOrderRiderMatches(parsed.valid_records, [
+        {
+          order_id: 'QC_405-2853124-8797901',
+          rider_name: 'Savidhan kisan Wahule*',
+          store_code: 'TMK7',
+        },
+        {
+          order_id: '402-0807645-9121917',
+          rider_name: 'Ganesh shekokar',
+          store_code: 'TMK7',
+        },
+      ]);
+
+      expect(matched.resolvedCount).toBe(2);
+      expect(matched.unresolvedCount).toBe(1);
+      expect(matched.records[0].riderName).toBe('Savidhan kisan Wahule');
+      expect(matched.records[0].normalizedRiderName).toBe('savidhan kisan wahule');
+      expect(matched.records[1].riderName).toBe('Ganesh shekokar');
+      expect(matched.records[2].riderName).toBe('Unassigned Rider');
+
+      await saveDnrRecords({
+        filename: 'dnr_without_rider_name.xlsx',
+        records: matched.records,
+        targetSiteCode: 'TMK7',
+      });
+
+      const storeSummary = getDnrSummaryForStore('TMK7');
+      const savidhan = storeSummary.riderSummariesMap.get('savidhan kisan wahule');
+      expect(savidhan).toBeDefined();
+      expect(savidhan?.nonAbusiveCount).toBe(1);
+      expect(storeSummary.riderSummariesMap.get('ganesh shekokar')?.potentialAbuseCount).toBe(1);
+
+      // Re-uploading the same order offline without Ride Name should preserve the resolved rider
+      await saveDnrRecords({
+        filename: 'dnr_reupload_offline.xlsx',
+        records: [parsed.valid_records[0]],
+        targetSiteCode: 'TMK7',
+      });
+      const preservedSummary = getDnrSummaryForStore('TMK7');
+      expect(
+        preservedSummary.riderSummariesMap.get('savidhan kisan wahule')?.records.some(
+          (r) => r.orderId === '405-2853124-8797901'
+        )
+      ).toBe(true);
     });
   });
 });

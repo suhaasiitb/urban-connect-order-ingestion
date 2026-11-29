@@ -6,7 +6,9 @@ import {
   type StoreDnrSummary,
   getDnrSummaryForStore,
   fetchDnrSummaryForStore,
+  needsRiderResolution,
   parseDnrFile,
+  resolveDnrRecordsWithOrders,
   saveDnrRecords,
 } from '../services/dnrService';
 import {
@@ -154,9 +156,8 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({
           targetSiteCode: selectedStore.store_code,
         });
 
-        setParsingFile(false);
-
         if (!parsed.is_valid) {
+          setParsingFile(false);
           setErrorModalData({
             filename: file.name,
             errors: parsed.errors,
@@ -165,6 +166,28 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({
           return;
         }
 
+        const missingNameCount = parsed.valid_records.filter((r) =>
+          needsRiderResolution(r)
+        ).length;
+        if (missingNameCount > 0) {
+          const resolution = await resolveDnrRecordsWithOrders(parsed.valid_records);
+          parsed.valid_records = resolution.records;
+          parsed.siteCodesFound = Array.from(
+            new Set(resolution.records.map((r) => r.siteCode).filter(Boolean))
+          ).sort();
+          if (resolution.resolvedCount > 0) {
+            parsed.warnings.push(
+              `Mapped rider names for ${resolution.resolvedCount} DNR case(s) from ingested Orders using order_id.`
+            );
+          }
+          if (resolution.unresolvedCount > 0) {
+            parsed.warnings.push(
+              `${resolution.unresolvedCount} order_id(s) had no matching rider in ingested Orders yet; they will auto-map once those orders are ingested.`
+            );
+          }
+        }
+
+        setParsingFile(false);
         setDnrParseResult(parsed);
         setShowDnrConfirm(true);
       } catch (err) {
@@ -559,7 +582,7 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({
                   <>
                     Target Store: <strong>{selectedStore?.store_code}</strong>{' '}
                     <span className="badge badge-secondary ml-xs">Supports All-Store Bulk Upload</span> •
-                    Expected Columns: <code>week, order_date, site_code, dp_id, order_id, Ride Name, abuse_flag, delivery_time, scan_data_delivered</code>
+                    Expected Columns: <code>order_id, site_code, abuse_flag, order_date, week</code> (Rider Name optional — auto-mapped via <code>order_id</code>)
                   </>
                 ) : (
                   <>
