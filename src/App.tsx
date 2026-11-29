@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AdminDashboardSection } from './components/AdminDashboardSection';
 import { AnalyticsSection } from './components/AnalyticsSection';
 import { LoginScreen } from './components/LoginScreen';
@@ -67,6 +67,9 @@ export const App: React.FC = () => {
   // Store logins administration modal (Superadmin only)
   const [isStoreLoginsModalOpen, setIsStoreLoginsModalOpen] = useState(false);
 
+  const currentUserRef = useRef<UserProfile | null>(null);
+  currentUserRef.current = currentUser;
+
   const loadStoresForUser = useCallback(async (user: UserProfile) => {
     setStoresError(null);
     const res = await fetchActiveStores();
@@ -94,11 +97,57 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     let mounted = true;
+    let isVerifying = false;
+    let lastVerifiedAt = 0;
+    let pendingTimerId: number | null = null;
+
+    const clearPendingTimer = () => {
+      if (pendingTimerId !== null) {
+        window.clearTimeout(pendingTimerId);
+        pendingTimerId = null;
+      }
+    };
+
+    const runBackgroundReverify = async (knownUser?: {
+      id: string;
+      email?: string | null;
+      phone?: string | null;
+    }) => {
+      if (!mounted || isVerifying) return;
+      isVerifying = true;
+      try {
+        const res = await getCurrentUserProfile(knownUser ? { knownUser } : undefined);
+        if (!mounted) return;
+        lastVerifiedAt = Date.now();
+        // Never log out an active session on transient network/database timeouts.
+        if (res.transientError) return;
+        if (!res.user) {
+          if (res.error) setAuthError(res.error);
+          setCurrentUser(null);
+          setStores([]);
+          setSelectedStoreId('');
+        }
+      } finally {
+        isVerifying = false;
+      }
+    };
+
+    const scheduleBackgroundReverify = (
+      delayMs: number,
+      knownUser?: { id: string; email?: string | null; phone?: string | null }
+    ) => {
+      clearPendingTimer();
+      pendingTimerId = window.setTimeout(() => {
+        pendingTimerId = null;
+        void runBackgroundReverify(knownUser);
+      }, delayMs);
+    };
 
     const initSession = async () => {
       try {
         const res = await getCurrentUserProfile();
         if (!mounted) return;
+        lastVerifiedAt = Date.now();
         if (res.error) {
           setAuthError(res.error);
         }
@@ -120,35 +169,28 @@ export const App: React.FC = () => {
     void initSession();
 
     if (isSupabaseConfigured) {
-      const { data: sub } = supabase.auth.onAuthStateChange((event) => {
+      // IMPORTANT: Never call supabase.auth.* or supabase.from(...) synchronously inside
+      // onAuthStateChange — doing so deadlocks @supabase/gotrue-js navigator.locks and
+      // freezes all subsequent queries in the tab. Always defer with setTimeout(..., 0).
+      const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
         if (event === 'SIGNED_OUT') {
+          clearPendingTimer();
           setCurrentUser(null);
           setStores([]);
           setSelectedStoreId('');
         } else if (event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') {
-          void getCurrentUserProfile().then((res) => {
-            if (!mounted) return;
-            if (!res.user) {
-              if (res.error) setAuthError(res.error);
-              setCurrentUser(null);
-              setStores([]);
-              setSelectedStoreId('');
-            }
-          });
+          scheduleBackgroundReverify(0, session?.user);
         }
       });
 
       const handleVisibilityChange = () => {
-        if (document.visibilityState === 'visible') {
-          void getCurrentUserProfile().then((res) => {
-            if (!mounted) return;
-            if (!res.user) {
-              if (res.error) setAuthError(res.error);
-              setCurrentUser(null);
-              setStores([]);
-              setSelectedStoreId('');
-            }
-          });
+        if (
+          document.visibilityState === 'visible' &&
+          currentUserRef.current &&
+          Date.now() - lastVerifiedAt >= 30_000
+        ) {
+          // Defer slightly so GoTrue's internal visibility token refresh finishes first.
+          scheduleBackgroundReverify(600);
         }
       };
 
@@ -156,6 +198,7 @@ export const App: React.FC = () => {
 
       return () => {
         mounted = false;
+        clearPendingTimer();
         sub.subscription.unsubscribe();
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       };
@@ -163,6 +206,7 @@ export const App: React.FC = () => {
 
     return () => {
       mounted = false;
+      clearPendingTimer();
     };
   }, [loadStoresForUser]);
 

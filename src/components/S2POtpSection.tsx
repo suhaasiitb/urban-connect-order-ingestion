@@ -246,13 +246,14 @@ export const S2POtpSection: React.FC<S2POtpSectionProps> = ({
   const checkTodayOrders = useCallback(async () => {
     if (!selectedStore) return;
     try {
-      const { count, error: qErr } = await supabase
+      const { data, error: qErr } = await supabase
         .from('orders')
-        .select('*', { count: 'exact', head: true })
+        .select('order_id')
         .eq('store_id', selectedStore.id)
-        .eq('order_date', todayStr);
+        .eq('order_date', todayStr)
+        .limit(1);
       if (!qErr) {
-        setHasTodayOrders(Boolean(count && count > 0));
+        setHasTodayOrders(Boolean(data && data.length > 0));
       }
     } catch {
       // Ignore background check failure
@@ -283,44 +284,53 @@ export const S2POtpSection: React.FC<S2POtpSectionProps> = ({
       // Immediately reset summary so prior multi-day data is never displayed with the new date range
       setSummary(null);
 
-      // Bypass in-memory cache if explicitly forced or if querying today's live ongoing data
-      const isTodayQuery =
-        queryStart === todayStr || queryEnd === todayStr || activePreset === 'today';
-      const res = await fetchS2POtpAnalytics({
-        storeId: selectedStore.id,
-        startDate: queryStart,
-        endDate: queryEnd,
-        forceRefresh: forceRefresh || isTodayQuery,
-      });
-
-      // Discard stale responses from earlier in-flight requests (e.g. 7-day query resolving after Today query)
-      if (requestId !== latestRequestIdRef.current) {
-        return;
-      }
-
-      setLoading(false);
-      if (res.error) {
-        setError(res.error);
-      } else if (res.data) {
-        const filteredDays = res.data.days.filter(
-          (d) => d.dateStr >= queryStart && d.dateStr <= queryEnd
-        );
-        const strictData: S2POtpSummaryResult = {
-          ...res.data,
+      try {
+        // Bypass in-memory cache if explicitly forced or if querying today's live ongoing data
+        const isTodayQuery =
+          queryStart === todayStr || queryEnd === todayStr || activePreset === 'today';
+        const res = await fetchS2POtpAnalytics({
+          storeId: selectedStore.id,
           startDate: queryStart,
           endDate: queryEnd,
-          days: filteredDays,
-        };
-        setSummary(strictData);
-        setLoadSource(res.source ?? null);
-        // Safely auto-expand the date if there's at least 1 date (e.g. Today)
-        if (
-          strictData.days.length > 0 &&
-          (strictData.days.length === 1 || activePreset === 'today')
-        ) {
-          setExpandedDates(new Set([strictData.days[0].dateStr]));
-        } else {
-          setExpandedDates(new Set());
+          forceRefresh: forceRefresh || isTodayQuery,
+        });
+
+        // Discard stale responses from earlier in-flight requests (e.g. 7-day query resolving after Today query)
+        if (requestId !== latestRequestIdRef.current) {
+          return;
+        }
+
+        if (res.error) {
+          setError(res.error);
+        } else if (res.data) {
+          const filteredDays = res.data.days.filter(
+            (d) => d.dateStr >= queryStart && d.dateStr <= queryEnd
+          );
+          const strictData: S2POtpSummaryResult = {
+            ...res.data,
+            startDate: queryStart,
+            endDate: queryEnd,
+            days: filteredDays,
+          };
+          setSummary(strictData);
+          setLoadSource(res.source ?? null);
+          // Safely auto-expand the date if there's at least 1 date (e.g. Today)
+          if (
+            strictData.days.length > 0 &&
+            (strictData.days.length === 1 || activePreset === 'today')
+          ) {
+            setExpandedDates(new Set([strictData.days[0].dateStr]));
+          } else {
+            setExpandedDates(new Set());
+          }
+        }
+      } catch (err) {
+        if (requestId === latestRequestIdRef.current) {
+          setError(err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        if (requestId === latestRequestIdRef.current) {
+          setLoading(false);
         }
       }
     },

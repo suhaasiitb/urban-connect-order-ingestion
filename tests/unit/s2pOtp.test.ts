@@ -15,6 +15,7 @@ import {
   getDayOfWeekName,
   getDphImpactedSlots,
   invalidateS2POtpCache,
+  isMissingRpcError,
   normalizeTrackingUrl,
 } from '../../src/services/s2pOtpService';
 
@@ -966,5 +967,13 @@ describe('S2P, OTP & DPH Analytics Calculations & Formatting', () => {
     expect(computeLmDistanceKm(0)).toBe(0);
     expect(computeLmDistanceKm(null, null)).toBeNull();
     expect(computeLmDistanceKm(-10)).toBeNull();
+  });
+
+  it('triggers client fallback only for missing RPC errors, not timeouts or transient errors', () => {
+    expect(isMissingRpcError({ code: 'PGRST202', message: 'Could not find the function public.get_s2p_otp_slot_metrics' })).toBe(true);
+    expect(isMissingRpcError({ code: '42883', message: 'function get_s2p_otp_slot_metrics does not exist' })).toBe(true);
+    expect(isMissingRpcError({ code: '57014', message: 'canceling statement due to statement timeout' })).toBe(false);
+    expect(isMissingRpcError({ code: '503', message: 'Service Unavailable' })).toBe(false);
+    expect(isMissingRpcError(null)).toBe(false);
   });
 });

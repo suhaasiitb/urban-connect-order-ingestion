@@ -75,6 +75,7 @@ describe('Store Users & Store Scoping Verification (PGlite)', () => {
       '20261024000002_store_users_and_scoping.sql',
       '20261031000002_rider_attendance_schema.sql',
       '20261106000001_add_referral_columns_to_store_rider_shifts.sql',
+      '20261114000003_update_dsr_calculation_rpc.sql',
       '20261117000001_add_otp_breach_rca_to_orders.sql',
       '20261117000002_add_dsr_rca_to_orders.sql',
       '20261118000001_optimize_storage_and_retention.sql',
@@ -84,6 +85,7 @@ describe('Store Users & Store Scoping Verification (PGlite)', () => {
       '20261125000002_add_bto_to_rider_performance_rpc.sql',
       '20261128000001_phone_otp_rbac.sql',
       '20261129000003_add_otp_breach_remarks_to_orders.sql',
+      '20261129000004_optimize_rls_and_analytics_rpcs.sql',
     ];
 
     for (const file of migrationFiles) {
@@ -825,6 +827,64 @@ describe('Store Users & Store Scoping Verification (PGlite)', () => {
       `SELECT store_code FROM public.stores ORDER BY store_code`
     );
     expect(demotedStores.rows.map((r) => r.store_code)).toEqual(['TPE2']);
+    await db.exec(`RESET ROLE;`);
+  });
+
+  it('uses InitPlan RLS on orders and single-pass analytics RPCs with strict store scoping', async () => {
+    await db.exec(`SET ROLE authenticated;`);
+
+    // 1. Verify EXPLAIN on public.orders uses InitPlan (zero per-row has_store_access calls)
+    await db.exec(`SET request.jwt.claim.sub = '${TMK7_USER_ID}';`);
+    const planRes = await db.query<{ 'QUERY PLAN': string }>(
+      `EXPLAIN SELECT order_id FROM public.orders WHERE store_id = '${tmk7StoreId}'`
+    );
+    const planText = planRes.rows.map((r) => r['QUERY PLAN']).join('\n');
+    expect(planText).toContain('InitPlan');
+    expect(planText).not.toContain('has_store_access');
+
+    // 2. Verify get_s2p_otp_slot_metrics returns metrics for authorized store and empty for unauthorized store
+    const tmk7Metrics = await db.query<{ orders_count: string; period_distinct_riders: string }>(
+      `SELECT orders_count, period_distinct_riders
+       FROM public.get_s2p_otp_slot_metrics($1::uuid, '2026-10-01'::date, '2026-10-31'::date)`,
+      [tmk7StoreId]
+    );
+    expect(tmk7Metrics.rows.length).toBeGreaterThan(0);
+    expect(Number(tmk7Metrics.rows[0].orders_count)).toBeGreaterThan(0);
+
+    const forbiddenMetrics = await db.query<{ orders_count: string }>(
+      `SELECT orders_count
+       FROM public.get_s2p_otp_slot_metrics($1::uuid, '2026-10-01'::date, '2026-10-31'::date)`,
+      [tmb1StoreId]
+    );
+    expect(forbiddenMetrics.rows).toHaveLength(0);
+
+    // 3. Verify get_rider_daily_performance and get_store_riders_first_dates enforce store scoping
+    const tmk7Riders = await db.query<{ rider_name: string; orders: string }>(
+      `SELECT rider_name, orders
+       FROM public.get_rider_daily_performance($1::uuid, '2026-10-01'::date, '2026-10-31'::date)`,
+      [tmk7StoreId]
+    );
+    expect(tmk7Riders.rows.length).toBeGreaterThan(0);
+
+    const forbiddenRiders = await db.query<{ rider_name: string }>(
+      `SELECT rider_name
+       FROM public.get_rider_daily_performance($1::uuid, '2026-10-01'::date, '2026-10-31'::date)`,
+      [tmb1StoreId]
+    );
+    expect(forbiddenRiders.rows).toHaveLength(0);
+
+    const firstDates = await db.query<{ rider_name: string; total_orders: string }>(
+      `SELECT rider_name, total_orders FROM public.get_store_riders_first_dates($1::uuid)`,
+      [tmk7StoreId]
+    );
+    expect(firstDates.rows.length).toBeGreaterThan(0);
+
+    const forbiddenFirstDates = await db.query<{ rider_name: string }>(
+      `SELECT rider_name FROM public.get_store_riders_first_dates($1::uuid)`,
+      [tmb1StoreId]
+    );
+    expect(forbiddenFirstDates.rows).toHaveLength(0);
+
     await db.exec(`RESET ROLE;`);
   });
 });

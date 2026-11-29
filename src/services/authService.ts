@@ -39,6 +39,18 @@ export interface AuthStateResult {
   user: UserProfile | null;
   admin: UserProfile | null; // Alias for backward compatibility
   error?: string;
+  /** True when profile lookup failed due to a transient network/DB error rather than revoked access. */
+  transientError?: boolean;
+}
+
+export interface KnownAuthUser {
+  id: string;
+  email?: string | null;
+  phone?: string | null;
+}
+
+export interface GetCurrentUserProfileOptions {
+  knownUser?: KnownAuthUser | null;
 }
 
 export interface RequestOtpResult {
@@ -144,39 +156,95 @@ export function getUserRoleBadgeLabel(user: UserProfile): string {
  * 1. Checks public.portal_users (Admin / SFM / FM phone-based RBAC).
  * 2. Falls back to legacy public.admin_users and public.store_users.
  */
-export async function getCurrentUserProfile(): Promise<AuthStateResult> {
+export async function getCurrentUserProfile(
+  options?: GetCurrentUserProfileOptions
+): Promise<AuthStateResult> {
   if (!isSupabaseConfigured) {
     return { user: null, admin: null };
   }
 
-  const { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
-  if (sessionErr || !sessionData.session) {
-    return { user: null, admin: null };
+  let authUser: KnownAuthUser | null = options?.knownUser ?? null;
+
+  if (!authUser) {
+    try {
+      const { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
+      if (sessionErr) {
+        const msg = sessionErr.message || 'Unable to verify session.';
+        const isNetworkIssue = /fetch|network|timeout|abort|503|504|502/i.test(msg);
+        return {
+          user: null,
+          admin: null,
+          error: isNetworkIssue ? msg : undefined,
+          transientError: isNetworkIssue,
+        };
+      }
+      if (!sessionData.session) {
+        return { user: null, admin: null };
+      }
+      authUser = sessionData.session.user;
+    } catch (err) {
+      return {
+        user: null,
+        admin: null,
+        error: err instanceof Error ? err.message : 'Unable to verify session.',
+        transientError: true,
+      };
+    }
   }
 
-  const authUser = sessionData.session.user;
-
   // 1. Check phone-based RBAC table: public.portal_users
-  const { data: portalRow } = await supabase
-    .from('portal_users')
-    .select(`
-      user_id,
-      phone,
-      full_name,
-      role,
-      is_active,
-      portal_user_stores (
-        store_id,
-        stores (
-          id,
-          store_code,
-          store_name
+  let portalRow: {
+    user_id: string;
+    phone: string;
+    full_name: string | null;
+    role: string;
+    is_active: boolean;
+    portal_user_stores?: unknown;
+  } | null = null;
+
+  try {
+    const { data, error: portalErr } = await supabase
+      .from('portal_users')
+      .select(`
+        user_id,
+        phone,
+        full_name,
+        role,
+        is_active,
+        portal_user_stores (
+          store_id,
+          stores (
+            id,
+            store_code,
+            store_name
+          )
         )
-      )
-    `)
-    .eq('user_id', authUser.id)
-    .eq('is_active', true)
-    .maybeSingle();
+      `)
+      .eq('user_id', authUser.id)
+      .eq('is_active', true)
+      .maybeSingle();
+
+    if (portalErr) {
+      // Never sign out an active user when the database or network transiently fails.
+      return {
+        user: null,
+        admin: null,
+        error: `Temporary connection issue verifying access: ${portalErr.message}`,
+        transientError: true,
+      };
+    }
+    portalRow = data;
+  } catch (err) {
+    return {
+      user: null,
+      admin: null,
+      error:
+        err instanceof Error
+          ? `Temporary connection issue verifying access: ${err.message}`
+          : 'Temporary connection issue verifying access.',
+      transientError: true,
+    };
+  }
 
   if (portalRow) {
     const displayPhone = formatIndianPhoneDisplay(portalRow.phone);

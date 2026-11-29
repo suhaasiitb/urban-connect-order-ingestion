@@ -84,6 +84,49 @@ interface CacheEntry {
 
 const analyticsCache = new Map<string, CacheEntry>();
 const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+const S2P_RPC_TIMEOUT_MS = 20_000;
+const S2P_FALLBACK_TIMEOUT_MS = 25_000;
+
+/**
+ * Races an async Supabase query against a hard timeout so stalled sockets or
+ * overloaded backend calls never freeze the dashboard indefinitely.
+ */
+async function withQueryTimeout<T>(
+  promise: PromiseLike<T>,
+  timeoutMs: number,
+  label: string
+): Promise<T> {
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timerId = setTimeout(() => {
+      reject(new Error(`${label} timed out after ${Math.round(timeoutMs / 1000)}s. Please retry.`));
+    }, timeoutMs);
+  });
+
+  try {
+    return await Promise.race([Promise.resolve(promise), timeoutPromise]);
+  } finally {
+    if (timerId !== null) {
+      clearTimeout(timerId);
+    }
+  }
+}
+
+/**
+ * Returns true ONLY when the error indicates the RPC function itself is missing
+ * from the database (and therefore a client-side fallback query is appropriate).
+ * Timeouts, network errors, and auth errors must NOT trigger heavy fallback scans.
+ */
+export function isMissingRpcError(err: { code?: string | null; message?: string | null } | null | undefined): boolean {
+  if (!err) return false;
+  const code = String(err.code ?? '').trim().toUpperCase();
+  const message = String(err.message ?? '');
+  return (
+    code === 'PGRST202' ||
+    code === '42883' ||
+    /could not find the function|function .* does not exist/i.test(message)
+  );
+}
 
 /**
  * Invalidates the S2P & OTP in-memory cache for a store or globally.
@@ -786,87 +829,114 @@ export async function fetchS2POtpAnalytics(params: {
 
   try {
     // 2. High-speed Path: Attempt Database RPC get_s2p_otp_slot_metrics
-    try {
-      const { data: rpcData, error: rpcErr } = await supabase.rpc(
-        'get_s2p_otp_slot_metrics',
-        {
-          p_store_id: storeId,
-          p_start_date: startDate,
-          p_end_date: endDate,
-        }
-      );
+    let shouldFallbackToClient = false;
 
-      // Only accept RPC result if successful and has rows (or for non-today completed queries).
-      // If RPC returned 0 rows for today, fall through to client fallback to inspect orders directly.
-      if (!rpcErr && Array.isArray(rpcData) && (rpcData.length > 0 || !isTodayQuery)) {
-        // If the database RPC is still the legacy version without completed_orders_count,
-        // compute completed_orders_count by querying only non-completed orders (typically <1% of rows)
-        // with full pagination so PostgREST's 1,000-row limit never truncates multi-day DSR results.
-        if (rpcData.length > 0 && rpcData[0].completed_orders_count === undefined) {
-          const nonCompMap = new Map<string, number>();
-          const PAGE_SIZE = 1000;
-          let from = 0;
-          let hasMore = true;
+    const { data: rpcData, error: rpcErr } = await withQueryTimeout(
+      supabase.rpc('get_s2p_otp_slot_metrics', {
+        p_store_id: storeId,
+        p_start_date: startDate,
+        p_end_date: endDate,
+      }),
+      S2P_RPC_TIMEOUT_MS,
+      'S2P & OTP metrics query'
+    );
 
-          while (hasMore) {
-            const { data: nonCompletedRows, error: nonCompErr } = await supabase
+    if (!rpcErr && Array.isArray(rpcData)) {
+      // If the database RPC is still the legacy version without completed_orders_count,
+      // compute completed_orders_count by querying only non-completed orders (typically <1% of rows)
+      // with full pagination so PostgREST's 1,000-row limit never truncates multi-day DSR results.
+      if (rpcData.length > 0 && rpcData[0].completed_orders_count === undefined) {
+        const nonCompMap = new Map<string, number>();
+        const PAGE_SIZE = 1000;
+        let from = 0;
+        let hasMore = true;
+
+        while (hasMore) {
+          const { data: nonCompletedRows, error: nonCompErr } = await withQueryTimeout(
+            supabase
               .from('orders')
               .select('order_date, slot_hour, status')
               .eq('store_id', storeId)
               .gte('order_date', startDate)
               .lte('order_date', endDate)
               .not('status', 'ilike', 'completed')
-              .range(from, from + PAGE_SIZE - 1);
+              .range(from, from + PAGE_SIZE - 1),
+            S2P_RPC_TIMEOUT_MS,
+            'DSR non-completed orders lookup'
+          );
 
-            if (nonCompErr) {
-              throw nonCompErr;
+          if (nonCompErr) {
+            throw nonCompErr;
+          }
+
+          if (nonCompletedRows && nonCompletedRows.length > 0) {
+            for (const ncr of nonCompletedRows) {
+              if (String(ncr.status || '').trim().toLowerCase() !== 'completed') {
+                const k = `${String(ncr.order_date).slice(0, 10)}_${Number(ncr.slot_hour)}`;
+                nonCompMap.set(k, (nonCompMap.get(k) || 0) + 1);
+              }
             }
-
-            if (nonCompletedRows && nonCompletedRows.length > 0) {
-              for (const ncr of nonCompletedRows) {
-                if (String(ncr.status || '').trim().toLowerCase() !== 'completed') {
-                  const k = `${String(ncr.order_date).slice(0, 10)}_${Number(ncr.slot_hour)}`;
-                  nonCompMap.set(k, (nonCompMap.get(k) || 0) + 1);
-                }
-              }
-              if (nonCompletedRows.length < PAGE_SIZE) {
-                hasMore = false;
-              } else {
-                from += PAGE_SIZE;
-              }
-            } else {
+            if (nonCompletedRows.length < PAGE_SIZE) {
               hasMore = false;
+            } else {
+              from += PAGE_SIZE;
             }
-          }
-
-          for (const r of rpcData) {
-            const k = `${String(r.order_date).slice(0, 10)}_${Number(r.slot_hour)}`;
-            const totalSlotOrders = Number(r.orders_count || 0);
-            const nonCompletedCount = nonCompMap.get(k) || 0;
-            r.completed_orders_count = Math.max(0, totalSlotOrders - nonCompletedCount);
+          } else {
+            hasMore = false;
           }
         }
 
-        const summary = buildSummaryFromRpcRows(rpcData, { storeId, startDate, endDate });
-
-        if (!isTodayQuery || summary.days.length > 0) {
-          analyticsCache.set(cacheKey, {
-            timestamp: Date.now(),
-            data: summary,
-            source: 'rpc',
-          });
+        for (const r of rpcData) {
+          const k = `${String(r.order_date).slice(0, 10)}_${Number(r.slot_hour)}`;
+          const totalSlotOrders = Number(r.orders_count || 0);
+          const nonCompletedCount = nonCompMap.get(k) || 0;
+          r.completed_orders_count = Math.max(0, totalSlotOrders - nonCompletedCount);
         }
-        return {
+      }
+
+      const summary = buildSummaryFromRpcRows(rpcData, { storeId, startDate, endDate });
+
+      if (!isTodayQuery || summary.days.length > 0) {
+        analyticsCache.set(cacheKey, {
+          timestamp: Date.now(),
           data: summary,
           source: 'rpc',
-        };
+        });
       }
-    } catch {
-      // RPC not yet deployed or error — proceed seamlessly to parallel fallback
+      return {
+        data: summary,
+        source: 'rpc',
+      };
     }
 
-    // 3. Fallback Path: Parallel batched direct order queries
-    const orders = await fetchOrdersInParallelChunks(storeId, startDate, endDate);
+    if (rpcErr) {
+      if (isMissingRpcError(rpcErr)) {
+        shouldFallbackToClient = true;
+      } else {
+        const isStatementTimeout =
+          rpcErr.code === '57014' || /statement timeout|canceling statement/i.test(rpcErr.message || '');
+        return {
+          data: null,
+          error: isStatementTimeout
+            ? 'Database query timed out while loading metrics. Please click Refresh to try again.'
+            : `Failed to load S2P & OTP analytics: ${rpcErr.message}`,
+        };
+      }
+    }
+
+    if (!shouldFallbackToClient) {
+      return {
+        data: buildSummaryFromRpcRows([], { storeId, startDate, endDate }),
+        source: 'rpc',
+      };
+    }
+
+    // 3. Fallback Path: ONLY used when get_s2p_otp_slot_metrics RPC is not yet deployed
+    const orders = await withQueryTimeout(
+      fetchOrdersInParallelChunks(storeId, startDate, endDate),
+      S2P_FALLBACK_TIMEOUT_MS,
+      'S2P & OTP fallback query'
+    );
     const summary = buildSummaryFromRawOrders(orders, { storeId, startDate, endDate });
 
     if (!isTodayQuery || summary.days.length > 0) {

@@ -95,43 +95,121 @@ export const AdminDashboardSection: React.FC<AdminDashboardSectionProps> = ({
       });
 
       const usePerStoreToday = targetDate === primaryTodayStr;
-      const results = await Promise.all(
-        orderedStores.map(async (store) => {
-          const storeDate = usePerStoreToday
-            ? getTodayDateString(store.timezone || 'Asia/Kolkata')
-            : targetDate;
-          const res = await fetchS2POtpAnalytics({
-            storeId: store.id,
-            startDate: storeDate,
-            endDate: storeDate,
-            forceRefresh,
-          });
-          return { storeId: store.id, res };
-        })
-      );
 
-      if (requestId !== latestRequestIdRef.current) return;
+      try {
+        await Promise.allSettled(
+          orderedStores.map(async (store) => {
+            const storeDate = usePerStoreToday
+              ? getTodayDateString(store.timezone || 'Asia/Kolkata')
+              : targetDate;
 
-      const nextStates: Record<string, StoreDayState> = {};
-      for (const { storeId, res } of results) {
-        nextStates[storeId] = {
-          summary: res.data,
-          loadedForDate: targetDate,
-          loading: false,
-          error: res.error ?? null,
-        };
+            let summary: S2POtpSummaryResult | null = null;
+            let errorMsg: string | null = null;
+
+            try {
+              const res = await fetchS2POtpAnalytics({
+                storeId: store.id,
+                startDate: storeDate,
+                endDate: storeDate,
+                forceRefresh,
+              });
+              summary = res.data;
+              errorMsg = res.error ?? null;
+            } catch (err) {
+              errorMsg = err instanceof Error ? err.message : String(err);
+            }
+
+            if (requestId !== latestRequestIdRef.current) return;
+
+            setStoreStates((prev) => {
+              const prevState = prev[store.id];
+              const preservePrior =
+                errorMsg && prevState?.loadedForDate === targetDate && prevState.summary !== null;
+              return {
+                ...prev,
+                [store.id]: {
+                  summary: preservePrior ? prevState.summary : summary,
+                  loadedForDate: preservePrior
+                    ? prevState.loadedForDate
+                    : summary
+                      ? targetDate
+                      : null,
+                  loading: false,
+                  error: errorMsg,
+                },
+              };
+            });
+          })
+        );
+
+        if (requestId !== latestRequestIdRef.current) return;
+
+        setLastUpdatedAt(
+          new Date().toLocaleTimeString('en-IN', {
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+          })
+        );
+      } finally {
+        if (requestId === latestRequestIdRef.current) {
+          setRefreshing(false);
+        }
       }
-      setStoreStates(nextStates);
-      setLastUpdatedAt(
-        new Date().toLocaleTimeString('en-IN', {
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-        })
-      );
-      setRefreshing(false);
     },
     [orderedStores, primaryTodayStr]
+  );
+
+  const retrySingleStore = useCallback(
+    async (store: StoreMaster) => {
+      const requestId = latestRequestIdRef.current;
+      const targetDate = selectedDate;
+      const usePerStoreToday = targetDate === primaryTodayStr;
+      const storeDate = usePerStoreToday
+        ? getTodayDateString(store.timezone || 'Asia/Kolkata')
+        : targetDate;
+
+      setStoreStates((prev) => ({
+        ...prev,
+        [store.id]: {
+          summary: prev[store.id]?.loadedForDate === targetDate ? prev[store.id].summary : null,
+          loadedForDate: prev[store.id]?.loadedForDate === targetDate ? targetDate : null,
+          loading: true,
+          error: null,
+        },
+      }));
+
+      try {
+        const res = await fetchS2POtpAnalytics({
+          storeId: store.id,
+          startDate: storeDate,
+          endDate: storeDate,
+          forceRefresh: true,
+        });
+        if (requestId !== latestRequestIdRef.current) return;
+        setStoreStates((prev) => ({
+          ...prev,
+          [store.id]: {
+            summary: res.data,
+            loadedForDate: res.data ? targetDate : null,
+            loading: false,
+            error: res.error ?? null,
+          },
+        }));
+      } catch (err) {
+        if (requestId !== latestRequestIdRef.current) return;
+        setStoreStates((prev) => ({
+          ...prev,
+          [store.id]: {
+            summary: prev[store.id]?.summary ?? null,
+            loadedForDate: prev[store.id]?.loadedForDate ?? null,
+            loading: false,
+            error: err instanceof Error ? err.message : String(err),
+          },
+        }));
+      }
+    },
+    [primaryTodayStr, selectedDate]
   );
 
   useEffect(() => {
@@ -142,6 +220,13 @@ export const AdminDashboardSection: React.FC<AdminDashboardSectionProps> = ({
     if (orderedStores.length === 0) return false;
     return orderedStores.some((s) => storeStates[s.id]?.loading ?? true);
   }, [orderedStores, storeStates]);
+
+  const hasAnyLoadedStoreForDate = useMemo(() => {
+    return orderedStores.some((s) => {
+      const st = storeStates[s.id];
+      return Boolean(st && st.loadedForDate === selectedDate && st.summary !== null);
+    });
+  }, [orderedStores, storeStates, selectedDate]);
 
   const combinedSummary = useMemo<S2POtpSummaryResult>(() => {
     const activeSummaries = orderedStores
@@ -273,7 +358,6 @@ export const AdminDashboardSection: React.FC<AdminDashboardSectionProps> = ({
                   type="button"
                   className={`segmented-btn ${isViewingToday ? 'segmented-btn-active' : ''}`}
                   onClick={() => handleSelectDate(primaryTodayStr)}
-                  disabled={refreshing}
                   title={`View today's metrics (${primaryTodayStr})`}
                 >
                   Today
@@ -282,7 +366,6 @@ export const AdminDashboardSection: React.FC<AdminDashboardSectionProps> = ({
                   type="button"
                   className={`segmented-btn ${isViewingYesterday ? 'segmented-btn-active' : ''}`}
                   onClick={() => handleSelectDate(yesterdayStr)}
-                  disabled={refreshing}
                   title={`View yesterday's metrics (${yesterdayStr})`}
                 >
                   Yesterday
@@ -293,7 +376,6 @@ export const AdminDashboardSection: React.FC<AdminDashboardSectionProps> = ({
                   type="button"
                   className="btn-date-step"
                   onClick={() => handleSelectDate(shiftIsoDate(selectedDate, -1))}
-                  disabled={refreshing}
                   title="Previous day"
                   aria-label="Previous day"
                 >
@@ -306,7 +388,6 @@ export const AdminDashboardSection: React.FC<AdminDashboardSectionProps> = ({
                   value={selectedDate}
                   max={primaryTodayStr}
                   onChange={(e) => handleSelectDate(e.target.value)}
-                  disabled={refreshing}
                   aria-label="Select date for Executive Dashboard"
                   title="Pick any date to view all-store metrics"
                 />
@@ -314,7 +395,7 @@ export const AdminDashboardSection: React.FC<AdminDashboardSectionProps> = ({
                   type="button"
                   className="btn-date-step"
                   onClick={() => handleSelectDate(shiftIsoDate(selectedDate, 1))}
-                  disabled={refreshing || selectedDate >= primaryTodayStr}
+                  disabled={selectedDate >= primaryTodayStr}
                   title="Next day"
                   aria-label="Next day"
                 >
@@ -350,7 +431,7 @@ export const AdminDashboardSection: React.FC<AdminDashboardSectionProps> = ({
 
         <S2PKpiCardsGrid
           summary={combinedSummary}
-          loading={isAnyStoreLoading}
+          loading={isAnyStoreLoading && !hasAnyLoadedStoreForDate}
           className="kpi-grid mt-sm"
           compact
         />
@@ -406,14 +487,28 @@ export const AdminDashboardSection: React.FC<AdminDashboardSectionProps> = ({
             </div>
 
             {state?.error && (
-              <div className="alert alert-error mt-sm" role="alert">
-                <strong>{store.store_code} Error:</strong> {state.error}
+              <div
+                className="alert alert-error mt-sm flex-row items-center justify-between flex-wrap gap-sm"
+                role="alert"
+              >
+                <span>
+                  <strong>{store.store_code} Error:</strong> {state.error}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  data-snapshot-exclude="true"
+                  onClick={() => void retrySingleStore(store)}
+                  disabled={isLoading}
+                >
+                  ↻ Retry {store.store_code}
+                </button>
               </div>
             )}
 
             <S2PKpiCardsGrid
               summary={summary}
-              loading={isLoading}
+              loading={isLoading && !summary}
               className="kpi-grid"
               compact
               dphTarget={getDefaultStoreDph(store.store_code)}
