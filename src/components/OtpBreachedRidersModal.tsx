@@ -95,13 +95,13 @@ export const OtpBreachedRidersModal: React.FC<OtpBreachedRidersModalProps> = ({
     : `${storeCode} · ${formattedDate ?? orderDate} (${orderDate}) · ${slotDescription}`;
 
   const showSlotCol = slotHour === null;
-  const totalCols = 9 + (isRangeMode ? 1 : 0) + (showSlotCol ? 1 : 0);
+  const totalCols = 10 + (isRangeMode ? 1 : 0) + (showSlotCol ? 1 : 0);
 
   return (
     <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true">
       <div
         className="modal-card otp-breached-modal"
-        style={{ maxWidth: isRangeMode ? '1140px' : '1060px', width: '95vw' }}
+        style={{ maxWidth: isRangeMode ? '1220px' : '1140px', width: '95vw' }}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header flex-row items-center justify-between gap-sm">
@@ -161,6 +161,7 @@ export const OtpBreachedRidersModal: React.FC<OtpBreachedRidersModalProps> = ({
                 <th>Order ID</th>
                 <th className="text-center">Tracking URL</th>
                 {showSlotCol && <th className="text-center">Slot</th>}
+                <th className="text-right">LM Distance</th>
                 <th className="text-right">Arrival ETA (min)</th>
                 <th className="text-right">Actual Arrival (min)</th>
                 <th className="text-right">Time Diff (ETA − Actual)</th>
@@ -213,6 +214,17 @@ export const OtpBreachedRidersModal: React.FC<OtpBreachedRidersModalProps> = ({
                       )}
                     </td>
                     {showSlotCol && <td className="text-center">{ord.slotHour}</td>}
+                    <td
+                      className="text-right font-mono"
+                      style={{ whiteSpace: 'nowrap' }}
+                      title={
+                        ord.lmDistanceMeters != null
+                          ? `${ord.lmDistanceMeters.toLocaleString()} m`
+                          : undefined
+                      }
+                    >
+                      {ord.lmDistanceKm != null ? `${ord.lmDistanceKm.toFixed(2)} km` : '—'}
+                    </td>
                     <td className="text-right font-mono">{ord.arrivalEtaMinutes.toFixed(2)}</td>
                     <td className="text-right font-mono">{ord.actualArrivalMinutes.toFixed(2)}</td>
                     <td className="text-right font-mono font-bold text-red">

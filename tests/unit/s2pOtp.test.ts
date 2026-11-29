@@ -5,6 +5,7 @@ import {
   OTP_BREACH_RCA_OPTIONS,
   buildBtoRcaSummary,
   calculateDaySnopBreachMetrics,
+  computeLmDistanceKm,
   getCurrentHourInTimeZone,
   buildOtpBreachRcaPivots,
   buildSummaryFromRawOrders,
@@ -956,5 +957,14 @@ describe('S2P, OTP & DPH Analytics Calculations & Formatting', () => {
     expect(normalizeTrackingUrl('')).toBeNull();
     expect(normalizeTrackingUrl(null)).toBeNull();
     expect(normalizeTrackingUrl('javascript:alert(1)')).toBeNull();
+  });
+
+  it('converts LM distance from meters to kilometers cleanly', () => {
+    expect(computeLmDistanceKm(1250)).toBe(1.25);
+    expect(computeLmDistanceKm(850)).toBe(0.85);
+    expect(computeLmDistanceKm(null, 1420)).toBe(1.42);
+    expect(computeLmDistanceKm(0)).toBe(0);
+    expect(computeLmDistanceKm(null, null)).toBeNull();
+    expect(computeLmDistanceKm(-10)).toBeNull();
   });
 });

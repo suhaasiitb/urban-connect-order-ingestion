@@ -1031,9 +1031,22 @@ export interface OtpBreachedOrderRecord {
   arrivalEtaMinutes: number;
   actualArrivalMinutes: number;
   timeDiffMinutes: number; // Arrival Time ETA - Actual Arrival Time (negative for breached orders)
+  lmDistanceMeters?: number | null;
+  lmDistanceKm?: number | null;
   trackingUrl?: string | null;
   otpBreachRca?: string | null;
   otpBreachRcaUpdatedAt?: string | null;
+}
+
+export function computeLmDistanceKm(
+  lmDistance: unknown,
+  distanceMeters?: unknown
+): number | null {
+  const raw = lmDistance ?? distanceMeters;
+  if (raw === null || raw === undefined || raw === '') return null;
+  const meters = Number(raw);
+  if (!Number.isFinite(meters) || meters < 0) return null;
+  return Math.round((meters / 1000) * 100) / 100;
 }
 
 export function normalizeTrackingUrl(raw: unknown): string | null {
@@ -1126,6 +1139,8 @@ export async function fetchOtpBreachedOrders(params: {
       slot_hour: number | null;
       arrival_eta_minutes: number | null;
       actual_arrival_minutes: number | null;
+      lm_distance?: number | null;
+      distance_meters?: number | null;
       tracking_url?: string | null;
       otp_breach_rca?: string | null;
       otp_breach_rca_updated_at?: string | null;
@@ -1134,7 +1149,7 @@ export async function fetchOtpBreachedOrders(params: {
     const { rows: rawRows, error } = await fetchPaginatedOrderRows<RawOtpRow>((from, to) => {
       let query = supabase
         .from('orders')
-        .select('order_id, order_date, rider_name, rider_number, slot_hour, arrival_eta_minutes, actual_arrival_minutes, tracking_url, otp_breach_rca, otp_breach_rca_updated_at')
+        .select('order_id, order_date, rider_name, rider_number, slot_hour, arrival_eta_minutes, actual_arrival_minutes, lm_distance, distance_meters, tracking_url, otp_breach_rca, otp_breach_rca_updated_at')
         .eq('store_id', storeId)
         .eq('otp_plus_3_performance', 'OTP Breached')
         .gte('order_date', rangeStart)
@@ -1161,6 +1176,11 @@ export async function fetchOtpBreachedOrders(params: {
       const arrivalEta = Number(r.arrival_eta_minutes ?? 0);
       const actualArrival = Number(r.actual_arrival_minutes ?? 0);
       const diff = Math.round((arrivalEta - actualArrival) * 100) / 100;
+      const rawMeters = r.lm_distance ?? r.distance_meters;
+      const lmDistanceMeters =
+        rawMeters !== null && rawMeters !== undefined && Number.isFinite(Number(rawMeters))
+          ? Number(rawMeters)
+          : null;
       return {
         orderId: String(r.order_id ?? ''),
         orderDate: r.order_date ? String(r.order_date) : undefined,
@@ -1170,6 +1190,8 @@ export async function fetchOtpBreachedOrders(params: {
         arrivalEtaMinutes: Math.round(arrivalEta * 100) / 100,
         actualArrivalMinutes: Math.round(actualArrival * 100) / 100,
         timeDiffMinutes: diff,
+        lmDistanceMeters,
+        lmDistanceKm: computeLmDistanceKm(r.lm_distance, r.distance_meters),
         trackingUrl: normalizeTrackingUrl(r.tracking_url),
         otpBreachRca: r.otp_breach_rca ? String(r.otp_breach_rca) : null,
         otpBreachRcaUpdatedAt: r.otp_breach_rca_updated_at ? String(r.otp_breach_rca_updated_at) : null,
