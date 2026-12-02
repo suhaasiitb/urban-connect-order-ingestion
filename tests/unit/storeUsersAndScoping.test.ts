@@ -86,6 +86,7 @@ describe('Store Users & Store Scoping Verification (PGlite)', () => {
       '20261128000001_phone_otp_rbac.sql',
       '20261129000003_add_otp_breach_remarks_to_orders.sql',
       '20261129000004_optimize_rls_and_analytics_rpcs.sql',
+      '20261202000001_add_rca_voice_notes_and_dsr_remarks.sql',
     ];
 
     for (const file of migrationFiles) {
@@ -886,5 +887,109 @@ describe('Store Users & Store Scoping Verification (PGlite)', () => {
     expect(forbiddenFirstDates.rows).toHaveLength(0);
 
     await db.exec(`RESET ROLE;`);
+  });
+
+  it('persists OTP & DSR RCA remarks and voice-note paths while enforcing store prefix & 30-day cleanup', async () => {
+    // Find an existing TMK7 order row from earlier ingestion test
+    const ordRes = await db.query<{ order_id: string }>(
+      `SELECT order_id FROM public.orders WHERE store_id = $1::uuid LIMIT 1`,
+      [tmk7StoreId]
+    );
+    expect(ordRes.rows.length).toBe(1);
+    const targetOrderId = ordRes.rows[0].order_id;
+
+    await db.exec(`SET ROLE authenticated; SET request.jwt.claim.sub = '${TMK7_USER_ID}';`);
+
+    const validOtpVoicePath = `${tmk7StoreId}/2026-10-19/otp_${targetOrderId}_1001.mp4`;
+    const otpSaveRes = await db.query<{ updated: number }>(
+      `SELECT public.save_otp_breach_rcas($1::uuid, $2::jsonb) AS updated`,
+      [
+        tmk7StoreId,
+        JSON.stringify([
+          {
+            order_id: targetOrderId,
+            rca: 'Traffic Issue',
+            remarks: 'Traffic near Wakad bridge',
+            voice_note_path: validOtpVoicePath,
+          },
+        ]),
+      ]
+    );
+    expect(otpSaveRes.rows[0].updated).toBe(1);
+
+    const validDsrVoicePath = `${tmk7StoreId}/2026-10-19/dsr_${targetOrderId}_1002.mp4`;
+    const dsrSaveRes = await db.query<{ updated: number }>(
+      `SELECT public.save_dsr_rcas($1::uuid, $2::jsonb) AS updated`,
+      [
+        tmk7StoreId,
+        JSON.stringify([
+          {
+            order_id: targetOrderId,
+            rca: 'Wrong Location',
+            remarks: 'Map pin 2km away from society gate',
+            voice_note_path: validDsrVoicePath,
+          },
+        ]),
+      ]
+    );
+    expect(dsrSaveRes.rows[0].updated).toBe(1);
+
+    const verifyRow = await db.query<{
+      otp_breach_rca: string;
+      otp_breach_remarks: string;
+      otp_breach_voice_note_path: string;
+      dsr_rca: string;
+      dsr_remarks: string;
+      dsr_voice_note_path: string;
+    }>(
+      `SELECT otp_breach_rca, otp_breach_remarks, otp_breach_voice_note_path,
+              dsr_rca, dsr_remarks, dsr_voice_note_path
+       FROM public.orders
+       WHERE store_id = $1::uuid AND order_id = $2`,
+      [tmk7StoreId, targetOrderId]
+    );
+    expect(verifyRow.rows[0]).toEqual({
+      otp_breach_rca: 'Traffic Issue',
+      otp_breach_remarks: 'Traffic near Wakad bridge',
+      otp_breach_voice_note_path: validOtpVoicePath,
+      dsr_rca: 'Wrong Location',
+      dsr_remarks: 'Map pin 2km away from society gate',
+      dsr_voice_note_path: validDsrVoicePath,
+    });
+
+    // Reject cross-store voice_note_path tampering
+    await expect(
+      db.query(`SELECT public.save_otp_breach_rcas($1::uuid, $2::jsonb)`, [
+        tmk7StoreId,
+        JSON.stringify([
+          {
+            order_id: targetOrderId,
+            rca: 'Traffic Issue',
+            voice_note_path: `${tmb1StoreId}/2026-10-19/otp_tampered.mp4`,
+          },
+        ]),
+      ])
+    ).rejects.toThrow(/Invalid voice_note_path/);
+
+    await expect(
+      db.query(`SELECT public.save_dsr_rcas($1::uuid, $2::jsonb)`, [
+        tmk7StoreId,
+        JSON.stringify([
+          {
+            order_id: targetOrderId,
+            rca: 'Wrong Location',
+            voice_note_path: `${tmb1StoreId}/2026-10-19/dsr_tampered.mp4`,
+          },
+        ]),
+      ])
+    ).rejects.toThrow(/Invalid voice_note_path/);
+
+    await db.exec(`RESET ROLE;`);
+
+    // Verify 30-day cleanup RPC returns deleted_voice_notes field cleanly
+    const cleanupRes = await db.query<{ res: { deleted_voice_notes: number } }>(
+      `SELECT public.cleanup_old_orders(3650) AS res`
+    );
+    expect(cleanupRes.rows[0].res.deleted_voice_notes).toBe(0);
   });
 });

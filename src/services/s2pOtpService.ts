@@ -1106,6 +1106,7 @@ export interface OtpBreachedOrderRecord {
   trackingUrl?: string | null;
   otpBreachRca?: string | null;
   otpBreachRemarks?: string | null;
+  otpBreachVoiceNotePath?: string | null;
   otpBreachRcaUpdatedAt?: string | null;
 }
 
@@ -1137,6 +1138,8 @@ export interface DsrRtoOrderRecord {
   slotHour: number;
   status: string;
   dsrRca?: string | null;
+  dsrRemarks?: string | null;
+  dsrVoiceNotePath?: string | null;
   dsrRcaUpdatedAt?: string | null;
 }
 
@@ -1215,13 +1218,14 @@ export async function fetchOtpBreachedOrders(params: {
       tracking_url?: string | null;
       otp_breach_rca?: string | null;
       otp_breach_remarks?: string | null;
+      otp_breach_voice_note_path?: string | null;
       otp_breach_rca_updated_at?: string | null;
     };
 
     const { rows: rawRows, error } = await fetchPaginatedOrderRows<RawOtpRow>((from, to) => {
       let query = supabase
         .from('orders')
-        .select('order_id, order_date, rider_name, rider_number, slot_hour, arrival_eta_minutes, actual_arrival_minutes, lm_distance, distance_meters, tracking_url, otp_breach_rca, otp_breach_remarks, otp_breach_rca_updated_at')
+        .select('order_id, order_date, rider_name, rider_number, slot_hour, arrival_eta_minutes, actual_arrival_minutes, lm_distance, distance_meters, tracking_url, otp_breach_rca, otp_breach_remarks, otp_breach_voice_note_path, otp_breach_rca_updated_at')
         .eq('store_id', storeId)
         .eq('otp_plus_3_performance', 'OTP Breached')
         .gte('order_date', rangeStart)
@@ -1267,6 +1271,7 @@ export async function fetchOtpBreachedOrders(params: {
         trackingUrl: normalizeTrackingUrl(r.tracking_url),
         otpBreachRca: r.otp_breach_rca ? String(r.otp_breach_rca) : null,
         otpBreachRemarks: r.otp_breach_remarks ? String(r.otp_breach_remarks) : null,
+        otpBreachVoiceNotePath: r.otp_breach_voice_note_path ? String(r.otp_breach_voice_note_path) : null,
         otpBreachRcaUpdatedAt: r.otp_breach_rca_updated_at ? String(r.otp_breach_rca_updated_at) : null,
       };
     });
@@ -1291,10 +1296,17 @@ export async function fetchOtpBreachedOrders(params: {
   }
 }
 
+export interface OrderRcaUpdateInput {
+  orderId: string;
+  rca: string | null;
+  remarks?: string | null;
+  voiceNotePath?: string | null;
+}
+
 async function saveOrderRcaViaRpc(
   rpcName: 'save_otp_breach_rcas' | 'save_dsr_rcas',
   storeId: string,
-  updates: Array<{ orderId: string; rca: string | null; remarks?: string | null }>
+  updates: OrderRcaUpdateInput[]
 ): Promise<{ ok: boolean; updatedCount?: number; error?: string }> {
   if (!storeId || !updates.length) {
     return { ok: true, updatedCount: 0 };
@@ -1306,8 +1318,11 @@ async function saveOrderRcaViaRpc(
         order_id: u.orderId,
         rca: u.rca ? u.rca.trim() : null,
       };
-      if ('remarks' in u) {
+      if ('remarks' in u && u.remarks !== undefined) {
         item.remarks = u.remarks ? u.remarks.trim() : null;
+      }
+      if ('voiceNotePath' in u && u.voiceNotePath !== undefined) {
+        item.voice_note_path = u.voiceNotePath ? u.voiceNotePath.trim() : null;
       }
       return item;
     });
@@ -1357,13 +1372,15 @@ export async function fetchDsrRtoOrders(params: {
       slot_hour: number | null;
       status: string | null;
       dsr_rca?: string | null;
+      dsr_remarks?: string | null;
+      dsr_voice_note_path?: string | null;
       dsr_rca_updated_at?: string | null;
     };
 
     const { rows: rawRows, error } = await fetchPaginatedOrderRows<RawRtoRow>((from, to) => {
       let query = supabase
         .from('orders')
-        .select('order_id, order_date, rider_name, rider_number, slot_hour, status, dsr_rca, dsr_rca_updated_at')
+        .select('order_id, order_date, rider_name, rider_number, slot_hour, status, dsr_rca, dsr_remarks, dsr_voice_note_path, dsr_rca_updated_at')
         .eq('store_id', storeId)
         .gte('order_date', rangeStart)
         .lte('order_date', rangeEnd)
@@ -1403,6 +1420,8 @@ export async function fetchDsrRtoOrders(params: {
         slotHour: Number(r.slot_hour ?? 0),
         status: String(r.status ?? 'RTO_DELIVERED').trim().toUpperCase(),
         dsrRca: r.dsr_rca ? String(r.dsr_rca) : null,
+        dsrRemarks: r.dsr_remarks ? String(r.dsr_remarks) : null,
+        dsrVoiceNotePath: r.dsr_voice_note_path ? String(r.dsr_voice_note_path) : null,
         dsrRcaUpdatedAt: r.dsr_rca_updated_at ? String(r.dsr_rca_updated_at) : null,
       }));
 
@@ -1438,17 +1457,17 @@ export async function fetchDsrRtoOrders(params: {
  */
 export async function saveOtpBreachRcas(params: {
   storeId: string;
-  updates: Array<{ orderId: string; rca: string | null; remarks?: string | null }>;
+  updates: OrderRcaUpdateInput[];
 }): Promise<{ ok: boolean; updatedCount?: number; error?: string }> {
   return saveOrderRcaViaRpc('save_otp_breach_rcas', params.storeId, params.updates);
 }
 
 /**
- * Persists DSR RTO_DELIVERED RCA selections directly onto public.orders via SECURITY DEFINER RPC.
+ * Persists DSR RTO_DELIVERED RCA selections, remarks, and voice notes onto public.orders via SECURITY DEFINER RPC.
  */
 export async function saveDsrRcas(params: {
   storeId: string;
-  updates: Array<{ orderId: string; rca: string | null }>;
+  updates: OrderRcaUpdateInput[];
 }): Promise<{ ok: boolean; updatedCount?: number; error?: string }> {
   return saveOrderRcaViaRpc('save_dsr_rcas', params.storeId, params.updates);
 }
@@ -1475,6 +1494,8 @@ export interface BtoRcaSummary {
     slotHour: number;
     slotLabel: string;
     dsrRca: string | null;
+    dsrRemarks?: string | null;
+    dsrVoiceNotePath?: string | null;
   }>;
 }
 
@@ -1620,6 +1641,10 @@ export function buildBtoRcaSummary(orders: DsrRtoOrderRecord[]): BtoRcaSummary {
         slotHour,
         slotLabel: formatSlotHourLabel(slotHour),
         dsrRca: ord.dsrRca && ord.dsrRca.trim() ? ord.dsrRca.trim() : null,
+        ...(ord.dsrRemarks && ord.dsrRemarks.trim() ? { dsrRemarks: ord.dsrRemarks.trim() } : {}),
+        ...(ord.dsrVoiceNotePath && ord.dsrVoiceNotePath.trim()
+          ? { dsrVoiceNotePath: ord.dsrVoiceNotePath.trim() }
+          : {}),
       };
     })
     .sort((a, b) => {

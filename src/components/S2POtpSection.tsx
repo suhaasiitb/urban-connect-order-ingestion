@@ -879,7 +879,13 @@ export const S2POtpSection: React.FC<S2POtpSectionProps> = ({
               className: 'text-center',
             },
             {
-              text: ord.dsrRca || 'Pending / Unassigned RCA',
+              text: [
+                ord.dsrRca || 'Pending / Unassigned RCA',
+                ord.dsrRemarks ? `(${ord.dsrRemarks})` : '',
+                ord.dsrVoiceNotePath ? '[Voice Note]' : '',
+              ]
+                .filter(Boolean)
+                .join(' '),
               className: ord.dsrRca ? 'font-semibold' : 'text-muted',
             },
           ]),

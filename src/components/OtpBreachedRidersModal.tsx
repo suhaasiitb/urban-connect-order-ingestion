@@ -4,6 +4,7 @@ import {
   fetchOtpBreachedOrders,
   formatSlotHourLabel,
 } from '../services/s2pOtpService';
+import { VoiceNotePlayerButton } from './VoiceNotePlayerButton';
 
 interface OtpBreachedRidersModalProps {
   isOpen: boolean;
@@ -241,6 +242,14 @@ export const OtpBreachedRidersModal: React.FC<OtpBreachedRidersModalProps> = ({
                       {ord.otpBreachRemarks && (
                         <div className="text-xs text-muted" style={{ marginTop: '0.2rem' }} title={ord.otpBreachRemarks}>
                           Note: {ord.otpBreachRemarks}
+                        </div>
+                      )}
+                      {ord.otpBreachVoiceNotePath && (
+                        <div style={{ marginTop: '0.28rem' }}>
+                          <VoiceNotePlayerButton
+                            storagePath={ord.otpBreachVoiceNotePath}
+                            label="Voice Note"
+                          />
                         </div>
                       )}
                     </td>

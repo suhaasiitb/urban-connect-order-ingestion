@@ -18,6 +18,11 @@ import {
   isMissingRpcError,
   normalizeTrackingUrl,
 } from '../../src/services/s2pOtpService';
+import {
+  MAX_VOICE_NOTE_SECONDS,
+  buildVoiceNoteStoragePath,
+  matchSpokenTextToRca,
+} from '../../src/services/voiceInputService';
 
 describe('S2P, OTP & DPH Analytics Calculations & Formatting', () => {
   it('formats slot hours and dates accurately', () => {
@@ -975,5 +980,81 @@ describe('S2P, OTP & DPH Analytics Calculations & Formatting', () => {
     expect(isMissingRpcError({ code: '57014', message: 'canceling statement due to statement timeout' })).toBe(false);
     expect(isMissingRpcError({ code: '503', message: 'Service Unavailable' })).toBe(false);
     expect(isMissingRpcError(null)).toBe(false);
+  });
+
+  it('matches spoken keywords/phrases to OTP Breach & DSR RCA dropdowns and copies phrase to remarks', () => {
+    expect(MAX_VOICE_NOTE_SECONDS).toBe(30);
+
+    // OTP Breach RCA keyword & phrase matches
+    expect(matchSpokenTextToRca('traffic near Wakad bridge', 'otp')).toEqual({
+      matchedRca: 'Traffic Issue',
+      matchedKeyword: 'traffic',
+      remarksText: 'Traffic near Wakad bridge',
+    });
+    expect(matchSpokenTextToRca('new rider first day on route', 'otp').matchedRca).toBe(
+      'New Rider- Under Training'
+    );
+    expect(matchSpokenTextToRca('bike puncture on highway', 'otp').matchedRca).toBe('Bike Issue');
+    expect(matchSpokenTextToRca('fc packing delay at counter', 'otp').matchedRca).toBe('FC Delay');
+    expect(matchSpokenTextToRca('mobile app hung at gate', 'otp').matchedRca).toBe(
+      'Mobile/App Issue'
+    );
+    expect(matchSpokenTextToRca('warned rider for tea break', 'otp').matchedRca).toBe(
+      'Behavioural Issue - Warned the Rider'
+    );
+
+    // DSR (RTO_DELIVERED) RCA keyword & phrase matches
+    expect(matchSpokenTextToRca('wrong location map pin', 'dsr')).toEqual({
+      matchedRca: 'Wrong Location',
+      matchedKeyword: 'Wrong Location',
+      remarksText: 'Wrong location map pin',
+    });
+    expect(matchSpokenTextToRca('map pin in different area', 'dsr').matchedRca).toBe(
+      'Wrong Location'
+    );
+    expect(matchSpokenTextToRca('customer not at home door locked', 'dsr').matchedRca).toBe(
+      'Customer Unavailable'
+    );
+    expect(matchSpokenTextToRca('customer refused order at doorstep', 'dsr').matchedRca).toBe(
+      'Customer Rejected'
+    );
+    expect(matchSpokenTextToRca('scooter battery dead midway', 'dsr').matchedRca).toBe(
+      'Vehicle Issue'
+    );
+    expect(matchSpokenTextToRca('milk packet missing in bag', 'dsr').matchedRca).toBe(
+      'Product Missing'
+    );
+    expect(matchSpokenTextToRca('customer phone switched off not responding', 'dsr').matchedRca).toBe(
+      'Customer Unreachable/Not Responding'
+    );
+    expect(matchSpokenTextToRca('incomplete address no flat number', 'dsr').matchedRca).toBe(
+      'Incorrect/Incomplete Address'
+    );
+
+    // Unmatched phrase still populates formatted remarks cleanly
+    expect(matchSpokenTextToRca('security guard stopped entry for 10 mins', 'otp')).toEqual({
+      matchedRca: null,
+      matchedKeyword: null,
+      remarksText: 'Security guard stopped entry for 10 mins',
+    });
+
+    // Multi-alternative fallback picks matching alternative while keeping primary phrase in remarks
+    expect(matchSpokenTextToRca(['tropic at bridge', 'traffic at bridge'], 'otp')).toEqual({
+      matchedRca: 'Traffic Issue',
+      matchedKeyword: 'traffic',
+      remarksText: 'Tropic at bridge',
+    });
+
+    // Storage path builder enforces storeId/date folder hierarchy for RLS & 30-day pruning
+    expect(
+      buildVoiceNoteStoragePath({
+        storeId: 'store-uuid-1',
+        orderDate: '2026-12-02',
+        mode: 'otp',
+        orderId: '405-1234567-8901234',
+        extension: 'mp4',
+        nowMs: 1700000000000,
+      })
+    ).toBe('store-uuid-1/2026-12-02/otp_405-1234567-8901234_1700000000000.mp4');
   });
 });
