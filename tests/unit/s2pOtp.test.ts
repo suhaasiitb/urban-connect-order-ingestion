@@ -996,6 +996,11 @@ describe('S2P, OTP & DPH Analytics Calculations & Formatting', () => {
     );
     expect(matchSpokenTextToRca('bike puncture on highway', 'otp').matchedRca).toBe('Bike Issue');
     expect(matchSpokenTextToRca('fc packing delay at counter', 'otp').matchedRca).toBe('FC Delay');
+    expect(matchSpokenTextToRca('product missing in store', 'otp')).toEqual({
+      matchedRca: 'FC Delay',
+      matchedKeyword: 'product missing',
+      remarksText: 'Product missing in store',
+    });
     expect(matchSpokenTextToRca('mobile app hung at gate', 'otp').matchedRca).toBe(
       'Mobile/App Issue'
     );

@@ -88,6 +88,15 @@ const OTP_RCA_KEYWORD_RULES: readonly KeywordRule<OtpBreachRca>[] = [
   {
     option: 'FC Delay',
     keywords: [
+      'product missing',
+      'missing product',
+      'item missing',
+      'missing item',
+      'items missing',
+      'product not found',
+      'item not found',
+      'short item',
+      'out of stock',
       'fc delay',
       'store delay',
       'packing delay',
@@ -102,6 +111,7 @@ const OTP_RCA_KEYWORD_RULES: readonly KeywordRule<OtpBreachRca>[] = [
       'bagging',
       'staging',
       'warehouse',
+      'missing',
       'fc',
     ],
   },
