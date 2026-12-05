@@ -750,6 +750,7 @@ export async function saveDnrRecords(params: {
 }> {
   const { filename, records, uploadedBy, targetSiteCode } = params;
   const nowIso = new Date().toISOString();
+  invalidateDnrSyncCache();
 
   // Deduplicate incoming records by orderId so batch upserts never conflict with themselves
   const uniqueBatchMap = new Map<string, DnrRecord>();
@@ -1006,6 +1007,7 @@ export async function saveDnrResolution(params: {
   const { siteCode, riderName, dpId, resolution, notes, resolvedBy } = params;
   const normName = params.normalizedName || normalizeRiderName(riderName);
   const nowIso = new Date().toISOString();
+  invalidateDnrSyncCache(siteCode);
 
   const newResolution: DnrResolutionRecord = {
     id: `res-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
@@ -1152,18 +1154,48 @@ export function getDnrSummaryForStore(siteCode: string): StoreDnrSummary {
   };
 }
 
+const DNR_SYNC_CACHE_TTL_MS = 3 * 60 * 1000; // 3-minute per-store remote sync cache
+const dnrSyncTimestampBySite = new Map<string, number>();
+
+export function invalidateDnrSyncCache(siteCode?: string): void {
+  if (!siteCode) {
+    dnrSyncTimestampBySite.clear();
+    return;
+  }
+  dnrSyncTimestampBySite.delete(siteCode.trim().toUpperCase());
+}
+
 /**
  * Asynchronously synchronizes DNR records from Supabase and returns the up-to-date StoreDnrSummary.
- * Merges Supabase records into the local storage cache so analytics are persistent across all devices.
+ * Scopes remote reads strictly to the active siteCode with explicit columns and a 3-min TTL cache.
  */
-export async function fetchDnrSummaryForStore(siteCode: string): Promise<StoreDnrSummary> {
+export async function fetchDnrSummaryForStore(
+  siteCode: string,
+  options?: { forceRefresh?: boolean }
+): Promise<StoreDnrSummary> {
   const normSite = siteCode.trim().toUpperCase();
+
+  if (!options?.forceRefresh && normSite) {
+    const lastSync = dnrSyncTimestampBySite.get(normSite) ?? 0;
+    if (Date.now() - lastSync < DNR_SYNC_CACHE_TTL_MS) {
+      return getDnrSummaryForStore(normSite);
+    }
+  }
+
+  let remoteSyncOk = false;
 
   try {
     const { data: dbRecords, error: recErr } = await supabase
       .from('store_dnr_records')
-      .select('*')
+      .select(
+        'id, week, order_date, site_code, dp_id, order_id, rider_name, normalized_name, marked_del_from, abuse_flag, delivery_time, scan_data_delivered, uploaded_at'
+      )
+      .eq('site_code', normSite)
       .order('uploaded_at', { ascending: false });
+
+    if (!recErr) {
+      remoteSyncOk = true;
+    }
 
     if (!recErr && dbRecords && dbRecords.length > 0) {
       const mapped: DnrRecord[] = dbRecords.map((r: Record<string, unknown>) => ({
@@ -1193,7 +1225,7 @@ export async function fetchDnrSummaryForStore(siteCode: string): Promise<StoreDn
       // Fetch latest upload metadata for this site or global 'ALL'
       const { data: uploadLog } = await supabase
         .from('store_dnr_uploads')
-        .select('*')
+        .select('filename, uploaded_at, total_records, non_abusive_count, potential_abuse_count, uploaded_by, site_code')
         .or(`site_code.eq.${normSite},site_code.eq.ALL`)
         .order('uploaded_at', { ascending: false })
         .limit(1)
@@ -1218,11 +1250,12 @@ export async function fetchDnrSummaryForStore(siteCode: string): Promise<StoreDn
     console.warn('Supabase store_dnr_records sync note (using local cache):', err);
   }
 
-  // Synchronize remote resolutions
+  // Synchronize remote resolutions scoped to this site
   try {
     const { data: dbResolutions, error: resErr } = await supabase
       .from('store_dnr_resolutions')
-      .select('*')
+      .select('id, site_code, rider_name, normalized_name, dp_id, resolution, notes, resolved_by, resolved_at')
+      .eq('site_code', normSite)
       .order('resolved_at', { ascending: false });
 
     if (!resErr && dbResolutions && dbResolutions.length > 0) {
@@ -1256,6 +1289,10 @@ export async function fetchDnrSummaryForStore(siteCode: string): Promise<StoreDn
     }
   } catch (err) {
     console.warn('Supabase store_dnr_resolutions sync note (using local cache):', err);
+  }
+
+  if (remoteSyncOk && normSite) {
+    dnrSyncTimestampBySite.set(normSite, Date.now());
   }
 
   // Retroactively resolve any DNR records for this store that are still missing Ride Name

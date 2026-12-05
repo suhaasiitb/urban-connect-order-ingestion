@@ -227,11 +227,33 @@ export const LOCAL_STORAGE_PREFIX = 'urban_connect_rider_shifts_';
 export const STORE_RIDER_SHIFTS_CHANGED_EVENT = 'store_rider_shifts_changed';
 const LOCAL_STORAGE_ATTENDANCE_PREFIX = 'urban_connect_rider_attendance_';
 
+const SHIFTS_CACHE_TTL_MS = 3 * 60 * 1000; // 3-minute in-memory remote cache
+const SHIFTS_REALTIME_DEBOUNCE_MS = 1500;
+const SHIFTS_SELF_ECHO_WINDOW_MS = 4000;
+
+interface CachedStoreShifts {
+  timestamp: number;
+  shifts: Map<string, RiderShiftConfig>;
+}
+
+const remoteShiftsCache = new Map<string, CachedStoreShifts>();
+const lastLocalShiftWriteMs = new Map<string, number>();
+
+export function invalidateRiderShiftsCache(storeId?: string): void {
+  if (!storeId) {
+    remoteShiftsCache.clear();
+    return;
+  }
+  remoteShiftsCache.delete(storeId);
+}
+
 /**
  * Dispatches an in-tab event whenever rider shifts are saved or updated for a store,
  * allowing PlanningSection, Attendance modal, and Pivot tables to recalibrate instantly.
  */
 export function notifyRiderShiftsChanged(storeId: string): void {
+  remoteShiftsCache.delete(storeId);
+  lastLocalShiftWriteMs.set(storeId, Date.now());
   if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
     try {
       window.dispatchEvent(
@@ -370,9 +392,18 @@ const TPE2_ATTENDANCE_RESET_FLAG = 'uc_tpe2_attendance_reset_20261125_v3';
  * Loads rider shifts for a store from Supabase and merges with localStorage.
  */
 export async function getRiderShiftsForStore(
-  storeId: string
+  storeId: string,
+  options?: { forceRefresh?: boolean }
 ): Promise<Map<string, RiderShiftConfig>> {
   const shiftMap = new Map<string, RiderShiftConfig>();
+  const isTestStore = !storeId || storeId.startsWith('test-');
+  if (!options?.forceRefresh && !isTestStore) {
+    const cached = remoteShiftsCache.get(storeId);
+    if (cached && Date.now() - cached.timestamp < SHIFTS_CACHE_TTL_MS) {
+      return new Map(cached.shifts);
+    }
+  }
+
   let remoteQuerySucceeded = false;
 
   // One-time cleanup of any legacy TPE2 attendance shift cache in localStorage
@@ -723,6 +754,13 @@ export async function getRiderShiftsForStore(
       .upsert(rowsToSync, { onConflict: 'store_id,normalized_name' });
   }
 
+  if (remoteQuerySucceeded && !isTestStore) {
+    remoteShiftsCache.set(storeId, {
+      timestamp: Date.now(),
+      shifts: new Map(shiftMap),
+    });
+  }
+
   return shiftMap;
 }
 
@@ -735,6 +773,8 @@ export function cacheSingleRiderShiftLocally(params: {
   shift: RiderShiftConfig;
 }): RiderShiftConfig {
   const { storeId, shift } = params;
+  remoteShiftsCache.delete(storeId);
+  lastLocalShiftWriteMs.set(storeId, Date.now());
   const nowIso = new Date().toISOString();
   const norm = shift.normalizedName || normalizeRiderName(shift.riderName);
   const isUnassigned =
@@ -1285,7 +1325,8 @@ export function subscribeToStoreRiderShifts(
 
   const handleStorageEvent = (e: StorageEvent) => {
     if (e.key === storageKey && e.newValue) {
-      void getRiderShiftsForStore(storeId).then((fresh) => {
+      remoteShiftsCache.delete(storeId);
+      void getRiderShiftsForStore(storeId, { forceRefresh: true }).then((fresh) => {
         onUpdate(fresh);
       });
     }
@@ -1296,6 +1337,45 @@ export function subscribeToStoreRiderShifts(
   }
 
   let channel: ReturnType<typeof supabase.channel> | null = null;
+  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingRefreshOnVisible = false;
+  let active = true;
+
+  const scheduleRemoteRefresh = () => {
+    if (!active) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      pendingRefreshOnVisible = true;
+      return;
+    }
+    if (debounceTimer !== null) {
+      clearTimeout(debounceTimer);
+    }
+    debounceTimer = setTimeout(() => {
+      debounceTimer = null;
+      if (!active) return;
+      remoteShiftsCache.delete(storeId);
+      void getRiderShiftsForStore(storeId, { forceRefresh: true }).then((fresh) => {
+        if (active) onUpdate(fresh);
+      });
+    }, SHIFTS_REALTIME_DEBOUNCE_MS);
+  };
+
+  const handleVisibilityChange = () => {
+    if (
+      active &&
+      pendingRefreshOnVisible &&
+      typeof document !== 'undefined' &&
+      document.visibilityState === 'visible'
+    ) {
+      pendingRefreshOnVisible = false;
+      scheduleRemoteRefresh();
+    }
+  };
+
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+  }
+
   try {
     const channelName = `realtime:store_rider_shifts:${storeId}`;
     channel = supabase
@@ -1309,9 +1389,11 @@ export function subscribeToStoreRiderShifts(
           filter: `store_id=eq.${storeId}`,
         },
         () => {
-          void getRiderShiftsForStore(storeId).then((fresh) => {
-            onUpdate(fresh);
-          });
+          const lastWrite = lastLocalShiftWriteMs.get(storeId) ?? 0;
+          if (Date.now() - lastWrite < SHIFTS_SELF_ECHO_WINDOW_MS) {
+            return;
+          }
+          scheduleRemoteRefresh();
         }
       )
       .subscribe();
@@ -1320,6 +1402,14 @@ export function subscribeToStoreRiderShifts(
   }
 
   return () => {
+    active = false;
+    if (debounceTimer !== null) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+    if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    }
     if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
       window.removeEventListener('storage', handleStorageEvent);
     }

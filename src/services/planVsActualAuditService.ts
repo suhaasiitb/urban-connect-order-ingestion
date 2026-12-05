@@ -169,85 +169,63 @@ export async function fetchAvailableAuditDates(
   const discoveredDates = new Set<string>();
 
   try {
-    // 1. Fetch dates from successful ingestion batches
-    const { data: batches } = await withTimeout(
-      supabase
-        .from('ingestion_batches')
-        .select('min_order_date, max_order_date')
-        .eq('store_id', storeId)
-        .in('status', ['Succeeded', 'Partially Succeeded'])
-        .order('completed_at', { ascending: false })
-        .limit(50),
-      12000,
-      { data: null, error: null }
-    );
-
-    if (batches && batches.length > 0) {
-      for (const b of batches) {
-        if (b.min_order_date && b.max_order_date) {
-          const expanded = expandDateRange(String(b.min_order_date), String(b.max_order_date));
-          for (const d of expanded) {
+    // 1. High-speed single-RPC order date lookup (replaces 4 separate batches/orders queries)
+    let orderDatesLoadedViaRpc = false;
+    try {
+      const { data: rpcDates, error: rpcDatesErr } = await withTimeout(
+        supabase.rpc('get_store_order_dates', { p_store_id: storeId }),
+        10000,
+        { data: null, error: { message: 'timeout' } }
+      );
+      if (!rpcDatesErr && Array.isArray(rpcDates)) {
+        orderDatesLoadedViaRpc = true;
+        for (const row of rpcDates as Array<{ order_date?: string }>) {
+          const d = String(row.order_date ?? '').slice(0, 10);
+          if (/^\d{4}-\d{2}-\d{2}$/.test(d)) {
             discoveredDates.add(d);
           }
         }
       }
+    } catch {
+      orderDatesLoadedViaRpc = false;
     }
 
-    // 2. Fetch min and max order_date from orders
-    const [{ data: latestOrders }, { data: earliestOrders }] = await Promise.all([
-      withTimeout(
-        supabase
-          .from('orders')
-          .select('order_date')
-          .eq('store_id', storeId)
-          .order('order_date', { ascending: false })
-          .limit(1),
-        12000,
-        { data: null, error: null }
-      ),
-      withTimeout(
-        supabase
-          .from('orders')
-          .select('order_date')
-          .eq('store_id', storeId)
-          .order('order_date', { ascending: true })
-          .limit(1),
-        12000,
-        { data: null, error: null }
-      ),
-    ]);
+    // Fallback ONLY if get_store_order_dates RPC is not yet deployed
+    if (!orderDatesLoadedViaRpc) {
+      const [{ data: latestOrders }, { data: earliestOrders }] = await Promise.all([
+        withTimeout(
+          supabase
+            .from('orders')
+            .select('order_date')
+            .eq('store_id', storeId)
+            .order('order_date', { ascending: false })
+            .limit(1),
+          12000,
+          { data: null, error: null }
+        ),
+        withTimeout(
+          supabase
+            .from('orders')
+            .select('order_date')
+            .eq('store_id', storeId)
+            .order('order_date', { ascending: true })
+            .limit(1),
+          12000,
+          { data: null, error: null }
+        ),
+      ]);
 
-    if (latestOrders?.[0]?.order_date && earliestOrders?.[0]?.order_date) {
-      const minD = String(earliestOrders[0].order_date).slice(0, 10);
-      const maxD = String(latestOrders[0].order_date).slice(0, 10);
-      const expanded = expandDateRange(minD, maxD);
-      for (const d of expanded) {
-        discoveredDates.add(d);
-      }
-    }
-
-    // 3. Query sample of distinct order dates from orders
-    const { data: orderSamples } = await withTimeout(
-      supabase
-        .from('orders')
-        .select('order_date')
-        .eq('store_id', storeId)
-        .order('order_date', { ascending: false })
-        .limit(500),
-      12000,
-      { data: null, error: null }
-    );
-
-    if (orderSamples && orderSamples.length > 0) {
-      for (const r of orderSamples) {
-        const d = String(r.order_date).slice(0, 10);
-        if (/^\d{4}-\d{2}-\d{2}$/.test(d)) {
+      if (latestOrders?.[0]?.order_date && earliestOrders?.[0]?.order_date) {
+        const minD = String(earliestOrders[0].order_date).slice(0, 10);
+        const maxD = String(latestOrders[0].order_date).slice(0, 10);
+        const expanded = expandDateRange(minD, maxD);
+        for (const d of expanded) {
           discoveredDates.add(d);
         }
       }
     }
 
-    // 4. Fetch ALL distinct attendance dates via RPC (avoids PostgREST row-limit truncation)
+    // 2. Fetch ALL distinct attendance dates via RPC (avoids PostgREST row-limit truncation)
     const normWh = (warehouseId || '').toUpperCase().trim();
     if (normWh) {
       const attDates = await fetchStoreAttendanceDates(normWh);
@@ -256,7 +234,7 @@ export async function fetchAvailableAuditDates(
       }
     }
 
-    // 5. Fetch archived >30-day Plan vs Actual Audit snapshot dates
+    // 3. Fetch archived >30-day Plan vs Actual Audit snapshot dates
     const { data: snapshotDates } = await withTimeout(
       supabase
         .from('plan_vs_actual_audit_snapshots')
@@ -353,7 +331,8 @@ export function computePlanVsActualAudit(params: {
   orderRows: Array<{
     rider_name: string | null;
     slot_hour: number;
-    order_id: string;
+    order_id?: string;
+    order_count?: number;
   }>;
 }): PlanVsActualAuditSummary {
   const { storeId, warehouseId, dateStr, attendanceRecords, shiftsMap, orderRows } = params;
@@ -385,7 +364,11 @@ export function computePlanVsActualAudit(params: {
       actualRiderSlots.get(normName)!.add(slot);
     }
 
-    actualRiderOrders.set(normName, (actualRiderOrders.get(normName) ?? 0) + 1);
+    const countIncrement =
+      row.order_count != null && Number.isFinite(Number(row.order_count)) && Number(row.order_count) > 0
+        ? Number(row.order_count)
+        : 1;
+    actualRiderOrders.set(normName, (actualRiderOrders.get(normName) ?? 0) + countIncrement);
   }
 
   // 2. Build unified map of riders across Attendance + Actual Orders
@@ -684,7 +667,17 @@ export function computePlanVsActualAudit(params: {
       ? Math.round((totalLateHoursSum / lateArrivalCount) * 10) / 10
       : 0;
 
-  const hasOrderData = orderRows.length > 0;
+  const totalOrdersCount = orderRows.reduce((acc, row) => {
+    const inc =
+      row.order_count != null &&
+      Number.isFinite(Number(row.order_count)) &&
+      Number(row.order_count) > 0
+        ? Number(row.order_count)
+        : 1;
+    return acc + inc;
+  }, 0);
+
+  const hasOrderData = totalOrdersCount > 0;
   const hasAttendanceData = attendanceRecords.some(
     (r) => r.status === 'present' || r.status === 'absent'
   );
@@ -698,7 +691,7 @@ export function computePlanVsActualAudit(params: {
     hasData,
     hasOrderData,
     hasAttendanceData,
-    totalOrdersCount: orderRows.length,
+    totalOrdersCount,
     totalRosterCount: riders.length,
     plannedPresentCount,
     plannedWorkedCount,
@@ -796,7 +789,9 @@ export async function fetchPlanVsActualAuditSnapshot(
     const { data, error } = await withTimeout(
       supabase
         .from('plan_vs_actual_audit_snapshots')
-        .select('*')
+        .select(
+          'store_id, warehouse_id, audit_date, has_order_data, has_attendance_data, total_orders_count, total_roster_count, planned_present_count, planned_worked_count, actual_worked_count, turn_up_rate_pct, no_show_count, late_arrival_count, avg_late_arrival_hours, early_departure_count, total_missed_slot_hours, unplanned_turn_up_count, compliant_count, hourly_slots, riders, captured_at, updated_at'
+        )
         .eq('store_id', storeId)
         .eq('audit_date', dateStr)
         .maybeSingle(),
@@ -919,7 +914,18 @@ export async function fetchPlanVsActualAudit(params: {
   }
 
   try {
-    // 1. Fetch attendance records (frozen for historical dates) and rider shifts for the store
+    const todayStr = getStoreTodayIsoDate(timeZone);
+
+    // 1. Snapshot-first for completed past dates (< today): returns 1 compact row instead of
+    //    re-fetching attendance, shifts, active riders, and raw order pages every time.
+    if (dateStr < todayStr) {
+      const archived = await fetchPlanVsActualAuditSnapshot(storeId, dateStr);
+      if (archived) {
+        return { data: archived };
+      }
+    }
+
+    // 2. Fetch attendance records (frozen for historical dates) and rider shifts for the store
     const [attendanceSummary, shiftsMap] = await Promise.all([
       fetchStoreRiderAttendance({
         storeId,
@@ -930,48 +936,95 @@ export async function fetchPlanVsActualAudit(params: {
       getRiderShiftsForStore(storeId).catch(() => new Map<string, RiderShiftConfig>()),
     ]);
 
-    // 2. Fetch actual orders for that store and date with full pagination
-    const PAGE_SIZE = 1000;
-    let from = 0;
-    let hasMore = true;
+    // 3. Server-side aggregated rider/slot counts RPC (~8 KB vs ~400 KB raw order pagination)
     const orderRows: Array<{
       rider_name: string | null;
       slot_hour: number;
-      order_id: string;
+      order_id?: string;
+      order_count?: number;
     }> = [];
 
-    while (hasMore) {
-      const { data: pageRows, error: ordersError } = await withTimeout(
-        supabase
-          .from('orders')
-          .select('rider_name, slot_hour, order_id')
-          .eq('store_id', storeId)
-          .eq('order_date', dateStr)
-          .range(from, from + PAGE_SIZE - 1),
+    let usedAuditRpc = false;
+    try {
+      const { data: rpcSlotRows, error: rpcErr } = await withTimeout(
+        supabase.rpc('get_plan_vs_actual_rider_slots', {
+          p_store_id: storeId,
+          p_order_date: dateStr,
+        }),
         12000,
-        { data: null, error: null }
+        { data: null, error: { code: 'TIMEOUT', message: 'timeout' } }
       );
 
-      if (ordersError) {
-        return {
-          data: null,
-          error: `Failed to load orders for ${dateStr}: ${ordersError.message}`,
-        };
-      }
-
-      if (pageRows && pageRows.length > 0) {
-        orderRows.push(...pageRows);
-        if (pageRows.length < PAGE_SIZE) {
-          hasMore = false;
-        } else {
-          from += PAGE_SIZE;
+      if (!rpcErr && Array.isArray(rpcSlotRows)) {
+        usedAuditRpc = true;
+        for (const row of rpcSlotRows as Array<{
+          rider_name?: string | null;
+          slot_hour?: number;
+          order_count?: number | string;
+        }>) {
+          orderRows.push({
+            rider_name: row.rider_name ?? null,
+            slot_hour: Number(row.slot_hour ?? 0),
+            order_count: Number(row.order_count ?? 0),
+          });
         }
-      } else {
-        hasMore = false;
+      } else if (rpcErr) {
+        const code = String((rpcErr as { code?: string }).code ?? '').toUpperCase();
+        const msg = String((rpcErr as { message?: string }).message ?? '');
+        const isMissingRpc =
+          code === 'PGRST202' ||
+          code === '42883' ||
+          /could not find the function|function .* does not exist/i.test(msg);
+        if (!isMissingRpc && code !== 'TIMEOUT') {
+          return {
+            data: null,
+            error: `Failed to load orders for ${dateStr}: ${msg}`,
+          };
+        }
+      }
+    } catch {
+      usedAuditRpc = false;
+    }
+
+    // Fallback ONLY if get_plan_vs_actual_rider_slots RPC is not yet deployed
+    if (!usedAuditRpc) {
+      const PAGE_SIZE = 1000;
+      let from = 0;
+      let hasMore = true;
+
+      while (hasMore) {
+        const { data: pageRows, error: ordersError } = await withTimeout(
+          supabase
+            .from('orders')
+            .select('rider_name, slot_hour, order_id')
+            .eq('store_id', storeId)
+            .eq('order_date', dateStr)
+            .range(from, from + PAGE_SIZE - 1),
+          12000,
+          { data: null, error: null }
+        );
+
+        if (ordersError) {
+          return {
+            data: null,
+            error: `Failed to load orders for ${dateStr}: ${ordersError.message}`,
+          };
+        }
+
+        if (pageRows && pageRows.length > 0) {
+          orderRows.push(...pageRows);
+          if (pageRows.length < PAGE_SIZE) {
+            hasMore = false;
+          } else {
+            from += PAGE_SIZE;
+          }
+        } else {
+          hasMore = false;
+        }
       }
     }
 
-    // 3. If raw orders are unavailable (e.g., >30 days old & pruned), fall back to archived snapshot
+    // 4. If raw orders are unavailable (e.g., >30 days old & pruned), fall back to archived snapshot
     if (orderRows.length === 0) {
       const archived = await fetchPlanVsActualAuditSnapshot(storeId, dateStr);
       if (archived) {
@@ -979,7 +1032,7 @@ export async function fetchPlanVsActualAudit(params: {
       }
     }
 
-    // 4. Compute live audit reconciliation
+    // 5. Compute live audit reconciliation
     const summary = computePlanVsActualAudit({
       storeId,
       warehouseId: normWh,
@@ -989,8 +1042,7 @@ export async function fetchPlanVsActualAudit(params: {
       orderRows,
     });
 
-    // 5. Persist snapshot for completed historical dates so it survives 30-day order cleanup
-    const todayStr = getStoreTodayIsoDate(timeZone);
+    // 6. Persist snapshot for completed historical dates so future loads hit snapshot-first (0 raw order egress)
     if (summary.hasOrderData && dateStr < todayStr) {
       void savePlanVsActualAuditSnapshot(summary);
     }

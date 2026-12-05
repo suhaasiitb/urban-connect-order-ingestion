@@ -316,5 +316,55 @@ describe('Plan vs Actual Attendance & Turn-Up Audit Unit Tests', () => {
       expect(slot6?.plannedRiders).toEqual(['NoShow Rider']);
       expect(slot6?.missingRiders).toEqual(['NoShow Rider']);
     });
+
+    it('produces identical audit totals from server-aggregated order_count RPC rows as raw order rows', () => {
+      const attendance: RiderAttendanceRecord[] = [
+        {
+          warehouseId: 'TMK7',
+          attendanceDate: '2026-11-26',
+          riderName: 'Amit Kumar',
+          normalizedName: 'amit kumar',
+          shiftType: 'Morning Shift',
+          status: 'present',
+          isPresent: true,
+          slot1StartHour: 6,
+          slot1EndHour: 9,
+          slot2StartHour: null,
+          slot2EndHour: null,
+        },
+      ];
+
+      const rawSummary = computePlanVsActualAudit({
+        storeId: 'test-store',
+        warehouseId: 'TMK7',
+        dateStr: '2026-11-26',
+        attendanceRecords: attendance,
+        orderRows: [
+          { rider_name: 'Amit Kumar', slot_hour: 6, order_id: 'o1' },
+          { rider_name: 'Amit Kumar', slot_hour: 6, order_id: 'o2' },
+          { rider_name: 'Amit Kumar', slot_hour: 7, order_id: 'o3' },
+          { rider_name: 'Amit Kumar', slot_hour: 8, order_id: 'o4' },
+          { rider_name: 'Amit Kumar', slot_hour: 8, order_id: 'o5' },
+        ],
+      });
+
+      const rpcSummary = computePlanVsActualAudit({
+        storeId: 'test-store',
+        warehouseId: 'TMK7',
+        dateStr: '2026-11-26',
+        attendanceRecords: attendance,
+        orderRows: [
+          { rider_name: 'Amit Kumar', slot_hour: 6, order_count: 2 },
+          { rider_name: 'Amit Kumar', slot_hour: 7, order_count: 1 },
+          { rider_name: 'Amit Kumar', slot_hour: 8, order_count: 2 },
+        ],
+      });
+
+      expect(rpcSummary.totalOrdersCount).toBe(rawSummary.totalOrdersCount);
+      expect(rpcSummary.totalOrdersCount).toBe(5);
+      expect(rpcSummary.compliantCount).toBe(1);
+      expect(rpcSummary.riders[0].totalOrders).toBe(5);
+      expect(rpcSummary.riders[0].actualSlots).toEqual([6, 7, 8]);
+    });
   });
 });

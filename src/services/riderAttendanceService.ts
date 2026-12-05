@@ -55,6 +55,13 @@ export interface StoreAttendanceSummary {
 export const LOCAL_STORAGE_ATTENDANCE_PREFIX = 'urban_connect_rider_attendance_';
 export const STORE_ATTENDANCE_CHANGE_EVENT = 'store_rider_attendance_changed';
 
+const ATTENDANCE_SELECT_COLS =
+  'id, store_id, warehouse_id, attendance_date, rider_name, normalized_name, phone, shift_type, slot1_start_hour, slot1_end_hour, slot2_start_hour, slot2_end_hour, attendance_status, is_present, notes, updated_at, updated_by';
+
+const REALTIME_SELF_ECHO_WINDOW_MS = 4000;
+const REALTIME_DEBOUNCE_MS = 1500;
+const lastLocalAttendanceWriteMs = new Map<string, number>();
+
 /**
  * Returns today's ISO calendar date ("YYYY-MM-DD") in the given store timezone.
  */
@@ -613,7 +620,7 @@ export async function fetchStoreRiderAttendance(params: {
           : withTimeout(
               supabase
                 .from('store_rider_attendance')
-                .select('*')
+                .select(ATTENDANCE_SELECT_COLS)
                 .eq('warehouse_id', normWh)
                 .eq('attendance_date', attendanceDate)
                 .order('rider_name', { ascending: true }),
@@ -648,7 +655,7 @@ export async function fetchStoreRiderAttendance(params: {
         status: (row.attendance_status as AttendanceStatus) || (row.is_present ? 'present' : 'unmarked'),
         isPresent: Boolean(row.is_present),
         notes: row.notes,
-        onboardedBy: row.onboarded_by || null,
+        onboardedBy: null,
         updatedAt: row.updated_at,
         updatedBy: row.updated_by,
       }));
@@ -881,6 +888,9 @@ export async function saveStoreRiderAttendance(params: {
     console.warn(`LocalStorage saveStoreRiderAttendance error:`, err);
   }
 
+  // Mark local write timestamp so this tab suppresses its own Realtime postgres_changes echo burst
+  lastLocalAttendanceWriteMs.set(`${normWh}:${attendanceDate}`, Date.now());
+
   // 2. Dispatch in-tab custom event
   if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
     try {
@@ -1014,8 +1024,52 @@ export function subscribeStoreRiderAttendance(
     window.addEventListener('storage', handleStorageEvent);
   }
 
-  // 3. Supabase Realtime Postgres Changes
+  // 3. Supabase Realtime Postgres Changes (debounced + self-echo & hidden-tab guarded
+  //    so bulk saves of 50+ riders trigger at most 1 remote re-fetch instead of 50×4 calls)
   let channel: ReturnType<typeof supabase.channel> | null = null;
+  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingRefreshOnVisible = false;
+  let active = true;
+  const writeKey = `${normWh}:${attendanceDate}`;
+
+  const runDebouncedFetch = () => {
+    if (!active) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      pendingRefreshOnVisible = true;
+      return;
+    }
+    if (debounceTimer !== null) {
+      clearTimeout(debounceTimer);
+    }
+    debounceTimer = setTimeout(() => {
+      debounceTimer = null;
+      if (!active) return;
+      void fetchStoreRiderAttendance({
+        storeId,
+        warehouseId: normWh,
+        attendanceDate,
+      }).then((fresh) => {
+        if (active) onUpdate(fresh);
+      });
+    }, REALTIME_DEBOUNCE_MS);
+  };
+
+  const handleVisibilityChange = () => {
+    if (
+      active &&
+      pendingRefreshOnVisible &&
+      typeof document !== 'undefined' &&
+      document.visibilityState === 'visible'
+    ) {
+      pendingRefreshOnVisible = false;
+      runDebouncedFetch();
+    }
+  };
+
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+  }
+
   try {
     const channelName = `realtime:store_rider_attendance:${normWh}_${attendanceDate}`;
     channel = supabase
@@ -1028,15 +1082,22 @@ export function subscribeStoreRiderAttendance(
           table: 'store_rider_attendance',
           filter: `warehouse_id=eq.${normWh}`,
         },
-        () => {
-          // Re-fetch fresh attendance for this date from database
-          void fetchStoreRiderAttendance({
-            storeId,
-            warehouseId: normWh,
-            attendanceDate,
-          }).then((fresh) => {
-            onUpdate(fresh);
-          });
+        (payload) => {
+          // Ignore updates for other calendar dates on the same store
+          const newRow = payload.new as { attendance_date?: string } | null;
+          const oldRow = payload.old as { attendance_date?: string } | null;
+          const eventDate = newRow?.attendance_date || oldRow?.attendance_date;
+          if (eventDate && String(eventDate).slice(0, 10) !== attendanceDate) {
+            return;
+          }
+
+          // Suppress self-echo when this browser tab just saved attendance (already synced via custom event)
+          const lastWrite = lastLocalAttendanceWriteMs.get(writeKey) ?? 0;
+          if (Date.now() - lastWrite < REALTIME_SELF_ECHO_WINDOW_MS) {
+            return;
+          }
+
+          runDebouncedFetch();
         }
       )
       .subscribe();
@@ -1045,6 +1106,14 @@ export function subscribeStoreRiderAttendance(
   }
 
   return () => {
+    active = false;
+    if (debounceTimer !== null) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+    if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    }
     if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
       window.removeEventListener(STORE_ATTENDANCE_CHANGE_EVENT, handleInTabEvent);
       window.removeEventListener('storage', handleStorageEvent);

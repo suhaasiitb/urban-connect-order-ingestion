@@ -87,6 +87,7 @@ describe('Store Users & Store Scoping Verification (PGlite)', () => {
       '20261129000003_add_otp_breach_remarks_to_orders.sql',
       '20261129000004_optimize_rls_and_analytics_rpcs.sql',
       '20261202000001_add_rca_voice_notes_and_dsr_remarks.sql',
+      '20261205000001_optimize_egress_logs_and_retention.sql',
     ];
 
     for (const file of migrationFiles) {
@@ -991,5 +992,39 @@ describe('Store Users & Store Scoping Verification (PGlite)', () => {
       `SELECT public.cleanup_old_orders(3650) AS res`
     );
     expect(cleanupRes.rows[0].res.deleted_voice_notes).toBe(0);
+  });
+
+  it('aggregates Plan vs Actual Audit rider slots and order dates via lightweight scoped RPCs', async () => {
+    await db.exec(`SET ROLE authenticated; SET request.jwt.claim.sub = '${TMK7_USER_ID}';`);
+
+    const datesRes = await db.query<{ order_date: string }>(
+      `SELECT order_date::text FROM public.get_store_order_dates($1::uuid)`,
+      [tmk7StoreId]
+    );
+    expect(datesRes.rows.length).toBeGreaterThan(0);
+
+    const sampleDate = datesRes.rows[0].order_date;
+    const slotsRes = await db.query<{ rider_name: string; slot_hour: number; order_count: string }>(
+      `SELECT rider_name, slot_hour, order_count
+       FROM public.get_plan_vs_actual_rider_slots($1::uuid, $2::date)`,
+      [tmk7StoreId, sampleDate]
+    );
+    expect(slotsRes.rows.length).toBeGreaterThan(0);
+    expect(Number(slotsRes.rows[0].order_count)).toBeGreaterThan(0);
+
+    // Unauthorized store returns 0 rows
+    const forbiddenDates = await db.query<{ order_date: string }>(
+      `SELECT order_date::text FROM public.get_store_order_dates($1::uuid)`,
+      [tmb1StoreId]
+    );
+    expect(forbiddenDates.rows).toHaveLength(0);
+
+    const forbiddenSlots = await db.query<{ rider_name: string }>(
+      `SELECT rider_name FROM public.get_plan_vs_actual_rider_slots($1::uuid, $2::date)`,
+      [tmb1StoreId, sampleDate]
+    );
+    expect(forbiddenSlots.rows).toHaveLength(0);
+
+    await db.exec(`RESET ROLE;`);
   });
 });

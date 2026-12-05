@@ -187,7 +187,7 @@ export const App: React.FC = () => {
         if (
           document.visibilityState === 'visible' &&
           currentUserRef.current &&
-          Date.now() - lastVerifiedAt >= 30_000
+          Date.now() - lastVerifiedAt >= 5 * 60 * 1000
         ) {
           // Defer slightly so GoTrue's internal visibility token refresh finishes first.
           scheduleBackgroundReverify(600);

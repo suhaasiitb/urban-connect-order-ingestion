@@ -293,6 +293,9 @@ export async function saveActiveRidersRoster(params: {
   const { storeId, storeCode, filename, riders, uploadedBy } = params;
   const nowIso = new Date().toISOString();
 
+  // Invalidate in-memory roster cache immediately on upload
+  activeRosterRemoteCache.delete(storeId);
+
   // 1. Save to localStorage immediately as reliable client cache
   try {
     const cachePayload = {
@@ -378,14 +381,37 @@ export async function saveActiveRidersRoster(params: {
   }
 }
 
+const ACTIVE_ROSTER_CACHE_TTL_MS = 3 * 60 * 1000; // 3-minute remote roster cache
+const activeRosterRemoteCache = new Map<
+  string,
+  { timestamp: number; summary: ActiveRosterSummary }
+>();
+
+export function invalidateActiveRosterCache(storeId?: string): void {
+  if (!storeId) {
+    activeRosterRemoteCache.clear();
+    return;
+  }
+  activeRosterRemoteCache.delete(storeId);
+}
+
 /**
  * Fetches the active riders roster and last updated timestamp for a store.
- * Checks Supabase first; if not found or table doesn't exist, checks localStorage.
+ * Checks 3-min in-memory cache & Supabase first; falls back to localStorage.
  */
 export async function getActiveRidersRoster(
   storeId: string,
-  storeCode: string
+  storeCode: string,
+  options?: { forceRefresh?: boolean }
 ): Promise<ActiveRosterSummary> {
+  const isTestStore = !storeId || storeId.startsWith('test-');
+  if (!options?.forceRefresh && !isTestStore) {
+    const cached = activeRosterRemoteCache.get(storeId);
+    if (cached && Date.now() - cached.timestamp < ACTIVE_ROSTER_CACHE_TTL_MS) {
+      return cached.summary;
+    }
+  }
+
   const activeNamesSet = new Set<string>();
   const phoneByNameMap = new Map<string, string>();
   const ridersList: ActiveRiderRecord[] = [];
@@ -437,7 +463,7 @@ export async function getActiveRidersRoster(
         lastUpdated = uploadLog.uploaded_at || lastUpdated;
       }
 
-      return {
+      const summary: ActiveRosterSummary = {
         storeId,
         storeCode,
         totalRiders: activeNamesSet.size,
@@ -448,6 +474,10 @@ export async function getActiveRidersRoster(
         phoneByNameMap,
         riders: ridersList,
       };
+      if (!isTestStore) {
+        activeRosterRemoteCache.set(storeId, { timestamp: Date.now(), summary });
+      }
+      return summary;
     }
   } catch (err) {
     console.warn('Could not read store_active_riders from Supabase:', err);

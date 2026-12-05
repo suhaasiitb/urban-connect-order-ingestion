@@ -957,6 +957,20 @@ export function mergeSnopRecordsWithHistoricalLock(params: {
  *  - Past & today dates (<= today): never delete or overwrite existing rows in DB; only insert
  *    dates that are currently missing (with ON CONFLICT DO NOTHING protection).
  */
+const SNOP_FORECAST_CACHE_TTL_MS = 5 * 60 * 1000; // 5-minute remote SNOP cache
+const snopForecastRemoteCache = new Map<
+  string,
+  { timestamp: number; records: SnopForecastRecord[] }
+>();
+
+export function invalidateSnopForecastCache(warehouseId?: string): void {
+  if (!warehouseId) {
+    snopForecastRemoteCache.clear();
+    return;
+  }
+  snopForecastRemoteCache.delete(warehouseId.toUpperCase().trim());
+}
+
 export async function pushSnopRecordsToSupabase(
   warehouseId: string,
   records: SnopForecastRecord[],
@@ -964,6 +978,7 @@ export async function pushSnopRecordsToSupabase(
   options?: { referenceDate?: string; timeZone?: string }
 ): Promise<{ ok: boolean; error?: string; lockedPastDates?: string[] }> {
   const norm = (warehouseId || 'TMK7').toUpperCase().trim();
+  snopForecastRemoteCache.delete(norm);
   if (!records || records.length === 0) return { ok: true, lockedPastDates: [] };
 
   try {
@@ -1082,9 +1097,17 @@ export async function pushSnopRecordsToSupabase(
  * using 1,000-row pagination (avoiding PostgREST's 1,000-row cap) and updating localStorage cache.
  */
 export async function fetchStoreSnopForecast(
-  warehouseId: string
+  warehouseId: string,
+  options?: { forceRefresh?: boolean }
 ): Promise<SnopForecastRecord[]> {
   const norm = (warehouseId || 'TMK7').toUpperCase().trim();
+
+  if (!options?.forceRefresh) {
+    const cached = snopForecastRemoteCache.get(norm);
+    if (cached && Date.now() - cached.timestamp < SNOP_FORECAST_CACHE_TTL_MS) {
+      return cached.records;
+    }
+  }
 
   try {
     const PAGE_SIZE = 1000;
@@ -1171,6 +1194,11 @@ export async function fetchStoreSnopForecast(
       } catch (storageErr) {
         console.warn(`LocalStorage caching warning for ${norm}:`, storageErr);
       }
+
+      snopForecastRemoteCache.set(norm, {
+        timestamp: Date.now(),
+        records,
+      });
 
       return records;
     }
