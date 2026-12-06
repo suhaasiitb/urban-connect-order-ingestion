@@ -238,7 +238,7 @@ export const RiderShiftModal: React.FC<RiderShiftModalProps> = ({
     });
   };
 
-  // Handle Onboarded By change (Sunil, Atharva, Krushna, FM1, FM2)
+  // Handle Onboarded By change (Sunil, Ganesh, Karan, Kamlesh, FM1, FM2)
   const handleOnboardedByChange = (riderName: string, val: string) => {
     const norm = normalizeRiderName(riderName);
     setShiftsState((prev) => {
@@ -562,7 +562,7 @@ export const RiderShiftModal: React.FC<RiderShiftModalProps> = ({
                         </div>
                       </td>
 
-                      {/* Onboarded By Dropdown Menu (Sunil, Atharva, Krushna, FM1, FM2) */}
+                      {/* Onboarded By Dropdown Menu (Sunil, Ganesh, Karan, Kamlesh, FM1, FM2) */}
                       <td>
                         <select
                           className="shift-select-input shift-onboarder-select"
@@ -570,7 +570,7 @@ export const RiderShiftModal: React.FC<RiderShiftModalProps> = ({
                           onChange={(e) =>
                             handleOnboardedByChange(rider.name, e.target.value)
                           }
-                          title="Select who onboarded this rider: Sunil, Atharva, Krushna, FM1, FM2"
+                          title="Select who onboarded this rider: Sunil, Ganesh, Karan, Kamlesh, FM1, FM2"
                         >
                           <option value="">— Select —</option>
                           {ONBOARDED_BY_OPTIONS.map((name) => (

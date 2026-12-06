@@ -16,9 +16,9 @@ export type ShiftType = 'Morning Shift' | '2nd Shift' | 'Split Shift' | 'Custom'
 
 export const ONBOARDED_BY_OPTIONS = [
   'Sunil',
-  'Atharva',
-  'Krushna',
-  'Pranav',
+  'Ganesh',
+  'Karan',
+  'Kamlesh',
   'FM1',
   'FM2',
 ] as const;
@@ -35,7 +35,7 @@ export interface RiderShiftConfig {
   slot2EndHour?: number | null;   // for split shifts (1 to 24)
   totalPlannedHours: number;
   joiningDate?: string | null; // Optional manual joining date override ('YYYY-MM-DD')
-  onboardedBy?: string | null; // Who onboarded the rider (Sunil, Atharva, Krushna, FM1, FM2)
+  onboardedBy?: string | null; // Who onboarded the rider (Sunil, Ganesh, Karan, Kamlesh, FM1, FM2)
   referredBy?: string | null; // Name of person who referred the rider
   referredPhone?: string | null; // Mobile number of referrer
   updatedAt?: string | null;

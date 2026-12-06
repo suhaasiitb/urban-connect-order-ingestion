@@ -448,7 +448,7 @@ export const IndividualRiderShiftModal: React.FC<IndividualRiderShiftModalProps>
                   className="hour-dropdown-select input-referred-by"
                   value={referredBy}
                   onChange={(e) => setReferredBy(e.target.value)}
-                  placeholder="e.g. Krushna, Sachin..."
+                  placeholder="e.g. Ganesh, Karan..."
                 />
                 <span className="field-hint-text">
                   Name of person who referred this rider
