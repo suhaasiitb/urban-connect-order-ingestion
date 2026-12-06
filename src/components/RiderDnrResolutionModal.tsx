@@ -17,6 +17,21 @@ interface RiderDnrResolutionModalProps {
   onSaved: () => void;
 }
 
+function formatIncidentDate(raw?: string): string {
+  if (!raw) return '—';
+  const trimmed = raw.trim();
+  if (!trimmed) return '—';
+  return trimmed.replace(/\s+00:00(?::00)?$/, '');
+}
+
+function formatAmount(val?: number | null): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return '—';
+  return new Intl.NumberFormat('en-IN', {
+    minimumFractionDigits: Number.isInteger(val) ? 0 : 2,
+    maximumFractionDigits: 2,
+  }).format(val);
+}
+
 export const RiderDnrResolutionModal: React.FC<RiderDnrResolutionModalProps> = ({
   isOpen,
   onClose,
@@ -122,16 +137,50 @@ export const RiderDnrResolutionModal: React.FC<RiderDnrResolutionModalProps> = (
             {/* List of associated orders */}
             {riderSummary.records && riderSummary.records.length > 0 && (
               <div className="dnr-orders-mini-list">
-                <span className="mini-list-title">Associated Incident Orders:</span>
-                <div className="dnr-orders-chips">
-                  {riderSummary.records.map((r, idx) => (
-                    <span key={idx} className="dnr-order-chip" title={`${r.orderId} • ${r.abuseFlag} • ${r.orderDate || 'N/A'}`}>
-                      <span className="mono">{r.orderId}</span>
-                      <span className={`chip-abuse-tag ${r.abuseFlag === 'Non_abusive' ? 'text-danger' : 'text-blue'}`}>
-                        ({r.abuseFlag === 'Non_abusive' ? 'Non-abusive' : 'Pot. abuse'})
-                      </span>
-                    </span>
-                  ))}
+                <span className="mini-list-title">
+                  Associated Incident Orders ({riderSummary.records.length}):
+                </span>
+                <div className="dnr-orders-table-wrap">
+                  <table className="dnr-orders-table">
+                    <thead>
+                      <tr>
+                        <th>Order ID</th>
+                        <th>Date</th>
+                        <th>Abuse Flag</th>
+                        <th className="num-col">Conceded Value</th>
+                        <th className="num-col">DNR Units</th>
+                        <th className="num-col">Gross Shipped Amt</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {riderSummary.records.map((r, idx) => (
+                        <tr key={`${r.orderId}-${idx}`}>
+                          <td className="mono dnr-order-id-cell">{r.orderId}</td>
+                          <td className="dnr-order-date-cell">
+                            {formatIncidentDate(r.orderDate || r.deliveryTime)}
+                          </td>
+                          <td>
+                            <span
+                              className={`dnr-table-abuse-pill ${
+                                r.abuseFlag === 'Non_abusive'
+                                  ? 'dnr-abuse-non'
+                                  : 'dnr-abuse-potential'
+                              }`}
+                            >
+                              {r.abuseFlag}
+                            </span>
+                          </td>
+                          <td className="num-col">{formatAmount(r.concededValue)}</td>
+                          <td className="num-col">
+                            {r.dnrUnits !== null && r.dnrUnits !== undefined
+                              ? r.dnrUnits
+                              : '—'}
+                          </td>
+                          <td className="num-col">{formatAmount(r.grossShippedAmt)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               </div>
             )}

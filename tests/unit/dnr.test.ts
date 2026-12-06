@@ -518,5 +518,61 @@ describe('DNR (Delivery Not Received) Service Suite', () => {
         )
       ).toBe(true);
     });
+
+    it('parses and persists conceded_value, dnr_units, and gross_shipped_amt from DNR uploads', async () => {
+      const wb = XLSX.utils.book_new();
+      const ws = XLSX.utils.json_to_sheet([
+        {
+          order_date: '2026-12-05',
+          site_code: 'TPE2',
+          order_id: '408-9991111-2223333',
+          'Ride Name': 'Gaurav Jarande',
+          abuse_flag: 'Non_abusive',
+          conceded_value: '₹1,249.50',
+          dnr_units: '3',
+          gross_shipped_amt: '1,499.00',
+        },
+        {
+          order_date: '2026-12-04',
+          site_code: 'TPE2',
+          order_id: '408-9991111-4445555',
+          'Ride Name': 'Gaurav Jarande',
+          abuse_flag: 'Potential_abuse',
+          conceded_value: '',
+          dnr_units: '',
+          gross_shipped_amt: '-',
+        },
+      ]);
+      XLSX.utils.book_append_sheet(wb, ws, 'DNR');
+      const buf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+
+      const parsed = parseDnrFile({
+        fileBytes: buf,
+        filename: 'dnr_with_financials.xlsx',
+        targetSiteCode: 'TPE2',
+      });
+
+      expect(parsed.is_valid).toBe(true);
+      expect(parsed.valid_records).toHaveLength(2);
+      expect(parsed.valid_records[0].concededValue).toBe(1249.5);
+      expect(parsed.valid_records[0].dnrUnits).toBe(3);
+      expect(parsed.valid_records[0].grossShippedAmt).toBe(1499);
+      expect(parsed.valid_records[1].concededValue).toBeNull();
+      expect(parsed.valid_records[1].dnrUnits).toBeNull();
+      expect(parsed.valid_records[1].grossShippedAmt).toBeNull();
+
+      await saveDnrRecords({
+        filename: 'dnr_with_financials.xlsx',
+        records: parsed.valid_records,
+        targetSiteCode: 'TPE2',
+      });
+
+      const summary = getDnrSummaryForStore('TPE2');
+      const rider = summary.riderSummariesMap.get('gaurav jarande');
+      expect(rider?.records[0].orderId).toBe('408-9991111-2223333');
+      expect(rider?.records[0].concededValue).toBe(1249.5);
+      expect(rider?.records[0].dnrUnits).toBe(3);
+      expect(rider?.records[0].grossShippedAmt).toBe(1499);
+    });
   });
 });

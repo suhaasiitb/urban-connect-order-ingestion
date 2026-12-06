@@ -4759,8 +4759,8 @@ html:not([data-theme="dark"]) .excel-pivot-table .dph-pill.dph-heat-critical {
 
 /* Modal DNR Resolution Card & Timeline */
 .modal-dnr-resolution {
-  max-width: 580px;
-  width: 95%;
+  max-width: 740px;
+  width: 96%;
 }
 
 /* Modal Active Resolution Banner */
@@ -4908,6 +4908,77 @@ html:not([data-theme="dark"]) .excel-pivot-table .dph-pill.dph-heat-critical {
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.02em;
+}
+
+.dnr-orders-table-wrap {
+  max-height: 185px;
+  overflow: auto;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  background: #ffffff;
+}
+
+.dnr-orders-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.72rem;
+}
+
+.dnr-orders-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #f1f5f9;
+  color: #475569;
+  font-weight: 700;
+  text-align: left;
+  padding: 0.4rem 0.5rem;
+  border-bottom: 1px solid #e2e8f0;
+  white-space: nowrap;
+}
+
+.dnr-orders-table tbody td {
+  padding: 0.38rem 0.5rem;
+  border-bottom: 1px solid #f1f5f9;
+  color: #1e293b;
+  white-space: nowrap;
+}
+
+.dnr-orders-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.dnr-orders-table .num-col {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.dnr-order-id-cell {
+  font-weight: 600;
+}
+
+.dnr-order-date-cell {
+  color: #475569;
+}
+
+.dnr-table-abuse-pill {
+  display: inline-block;
+  font-size: 0.67rem;
+  font-weight: 700;
+  padding: 0.1rem 0.4rem;
+  border-radius: 9999px;
+}
+
+.dnr-table-abuse-pill.dnr-abuse-non {
+  background: #fef2f2;
+  color: #b91c1c;
+  border: 1px solid #fecaca;
+}
+
+.dnr-table-abuse-pill.dnr-abuse-potential {
+  background: #eff6ff;
+  color: #1d4ed8;
+  border: 1px solid #bfdbfe;
 }
 
 .dnr-orders-chips {
@@ -10777,6 +10848,38 @@ html[data-theme="dark"] .timeline-notes-text {
   background: var(--color-carbon-card) !important;
   border-color: var(--color-graphite) !important;
   color: var(--color-ash-gray) !important;
+}
+
+html[data-theme="dark"] .dnr-orders-table-wrap {
+  background: var(--color-carbon-card);
+  border-color: var(--color-graphite);
+}
+
+html[data-theme="dark"] .dnr-orders-table thead th {
+  background: var(--surface-table-header);
+  color: var(--color-ash-gray);
+  border-bottom-color: var(--color-graphite);
+}
+
+html[data-theme="dark"] .dnr-orders-table tbody td {
+  color: var(--color-ghost-white);
+  border-bottom-color: #191c22;
+}
+
+html[data-theme="dark"] .dnr-order-date-cell {
+  color: var(--color-ash-gray);
+}
+
+html[data-theme="dark"] .dnr-table-abuse-pill.dnr-abuse-non {
+  background: rgba(255, 92, 92, 0.14);
+  color: var(--color-crimson-signal);
+  border-color: rgba(255, 92, 92, 0.4);
+}
+
+html[data-theme="dark"] .dnr-table-abuse-pill.dnr-abuse-potential {
+  background: rgba(96, 165, 250, 0.14);
+  color: #93c5fd;
+  border-color: rgba(96, 165, 250, 0.4);
 }
 
 /* Store Logins Modal Table */

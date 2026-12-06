@@ -46,6 +46,9 @@ export interface DnrRecord {
   abuseFlag: DnrAbuseFlag;
   deliveryTime?: string;
   scanDataDelivered?: string;
+  concededValue?: number | null;
+  dnrUnits?: number | null;
+  grossShippedAmt?: number | null;
   uploadedAt?: string;
 }
 
@@ -313,6 +316,25 @@ function formatRawDate(val: unknown): string {
     }
   }
   return String(val).trim();
+}
+
+/**
+ * Parses an optional numeric metric (amounts/units) from CSV/Excel cells.
+ * Strips currency symbols and thousand separators; returns null when empty/invalid.
+ */
+function parseOptionalNumber(val: unknown): number | null {
+  if (val === null || val === undefined) return null;
+  if (typeof val === 'number') {
+    return Number.isFinite(val) ? val : null;
+  }
+  const cleaned = String(val)
+    .trim()
+    .replace(/[₹$€£,\s]/g, '');
+  if (!cleaned || cleaned === '-' || cleaned.toLowerCase() === 'n/a' || cleaned.toLowerCase() === 'null') {
+    return null;
+  }
+  const parsed = Number(cleaned);
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
 /**
@@ -624,6 +646,13 @@ export function parseDnrFile(params: {
     const abuseKey = findKey([/abuse[_\s]*flag/i, /^abuse$/i, /^flag$/i]);
     const delivTimeKey = findKey([/deliv.*time/i, /time/i]);
     const scanDataKey = findKey([/scan.*deliv/i, /scan.*data/i, /distance/i]);
+    const concededValueKey = findKey([/conceded[_\s]*val/i, /conceded[_\s]*amt/i, /^conceded$/i]);
+    const dnrUnitsKey = findKey([/dnr[_\s]*units?/i, /^units$/i]);
+    const grossShippedAmtKey = findKey([
+      /gross[_\s]*shipped[_\s]*amt/i,
+      /gross[_\s]*shipped/i,
+      /shipped[_\s]*amt/i,
+    ]);
 
     if (!orderIdKey && !siteKey && !riderNameKey) {
       return {
@@ -663,6 +692,10 @@ export function parseDnrFile(params: {
       const normalizedRiderName = normalizeRiderName(cleanedRawName) || (rawDpId ? `dp:${rawDpId}` : '');
 
       const abuseFlag = classifyAbuseFlag(abuseKey ? row[abuseKey] : 'Non_abusive');
+      const concededValue = concededValueKey ? parseOptionalNumber(row[concededValueKey]) : null;
+      const rawDnrUnits = dnrUnitsKey ? parseOptionalNumber(row[dnrUnitsKey]) : null;
+      const dnrUnits = rawDnrUnits !== null ? Math.trunc(rawDnrUnits) : null;
+      const grossShippedAmt = grossShippedAmtKey ? parseOptionalNumber(row[grossShippedAmtKey]) : null;
 
       dedupedByOrderId.set(orderId, {
         week: weekKey ? String(row[weekKey] ?? '').trim() : undefined,
@@ -676,6 +709,9 @@ export function parseDnrFile(params: {
         abuseFlag,
         deliveryTime: delivTimeKey ? formatRawDate(row[delivTimeKey]) : undefined,
         scanDataDelivered: scanDataKey ? String(row[scanDataKey] ?? '').trim() : undefined,
+        concededValue,
+        dnrUnits,
+        grossShippedAmt,
       });
     }
 
@@ -825,18 +861,24 @@ export async function saveDnrRecords(params: {
   }
 
   const uniqueRecords = resolvedBatch.map((r) => {
-    if (needsRiderResolution(r)) {
-      const prev = existingLocalMap.get(r.orderId);
+    const prev = existingLocalMap.get(r.orderId);
+    const mergedMetrics: DnrRecord = {
+      ...r,
+      concededValue: r.concededValue ?? prev?.concededValue ?? null,
+      dnrUnits: r.dnrUnits ?? prev?.dnrUnits ?? null,
+      grossShippedAmt: r.grossShippedAmt ?? prev?.grossShippedAmt ?? null,
+    };
+    if (needsRiderResolution(mergedMetrics)) {
       if (prev && !needsRiderResolution(prev)) {
         return {
-          ...r,
+          ...mergedMetrics,
           riderName: prev.riderName,
           normalizedRiderName: prev.normalizedRiderName,
-          dpId: r.dpId || prev.dpId,
+          dpId: mergedMetrics.dpId || prev.dpId,
         };
       }
     }
-    return r;
+    return mergedMetrics;
   });
 
   const resolvedStoresSet = new Set<string>(storesSet);
@@ -924,6 +966,9 @@ export async function saveDnrRecords(params: {
         abuse_flag: r.abuseFlag,
         delivery_time: r.deliveryTime || null,
         scan_data_delivered: r.scanDataDelivered || null,
+        conceded_value: r.concededValue ?? null,
+        dnr_units: r.dnrUnits ?? null,
+        gross_shipped_amt: r.grossShippedAmt ?? null,
         uploaded_at: nowIso,
       }));
 
@@ -1166,6 +1211,11 @@ export function getDnrSummaryForStore(siteCode: string): StoreDnrSummary {
   }
 
   for (const summary of riderSummariesMap.values()) {
+    summary.records.sort((a, b) => {
+      const dateA = a.orderDate || a.deliveryTime || '';
+      const dateB = b.orderDate || b.deliveryTime || '';
+      return dateB.localeCompare(dateA);
+    });
     if (summary.isFrequentExploiter) {
       frequentExploitersCount++;
     }
@@ -1237,7 +1287,7 @@ export async function fetchDnrSummaryForStore(
     const { data: dbRecords, error: recErr } = await supabase
       .from('store_dnr_records')
       .select(
-        'id, week, order_date, site_code, dp_id, order_id, rider_name, normalized_name, marked_del_from, abuse_flag, delivery_time, scan_data_delivered, uploaded_at'
+        'id, week, order_date, site_code, dp_id, order_id, rider_name, normalized_name, marked_del_from, abuse_flag, delivery_time, scan_data_delivered, conceded_value, dnr_units, gross_shipped_amt, uploaded_at'
       )
       .eq('site_code', normSite)
       .order('uploaded_at', { ascending: false });
@@ -1260,6 +1310,9 @@ export async function fetchDnrSummaryForStore(
         abuseFlag: (r.abuse_flag === 'Potential_abuse' ? 'Potential_abuse' : 'Non_abusive') as DnrAbuseFlag,
         deliveryTime: r.delivery_time != null ? String(r.delivery_time) : undefined,
         scanDataDelivered: r.scan_data_delivered != null ? String(r.scan_data_delivered) : undefined,
+        concededValue: r.conceded_value != null && Number.isFinite(Number(r.conceded_value)) ? Number(r.conceded_value) : null,
+        dnrUnits: r.dnr_units != null && Number.isFinite(Number(r.dnr_units)) ? Math.trunc(Number(r.dnr_units)) : null,
+        grossShippedAmt: r.gross_shipped_amt != null && Number.isFinite(Number(r.gross_shipped_amt)) ? Number(r.gross_shipped_amt) : null,
         uploadedAt: r.uploaded_at != null ? String(r.uploaded_at) : undefined,
       }));
 
