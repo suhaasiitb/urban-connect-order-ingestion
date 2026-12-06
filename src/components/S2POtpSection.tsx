@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import type { StoreMaster } from '../domain/types';
 import { type UserProfile, isSingleStoreLockedUser } from '../services/authService';
 import {
@@ -97,12 +96,10 @@ export const S2POtpSection: React.FC<S2POtpSectionProps> = ({
   const analyticsContainerRef = useRef<HTMLDivElement | null>(null);
   const kpiGridWrapperRef = useRef<HTMLDivElement | null>(null);
   const dailyTableContainerRef = useRef<HTMLDivElement | null>(null);
-  const snopPortalHostRef = useRef<HTMLDivElement | null>(null);
   const [takingScreenshot, setTakingScreenshot] = useState<boolean>(false);
   const [screenshotStatus, setScreenshotStatus] = useState<SnapshotStatus>('idle');
   const [takingSnopScreenshot, setTakingSnopScreenshot] = useState<boolean>(false);
   const [snopSnapshotStatus, setSnopSnapshotStatus] = useState<SnapshotStatus>('idle');
-  const [renderSnopPortal, setRenderSnopPortal] = useState<boolean>(false);
   const [takingRcaSnapshot, setTakingRcaSnapshot] = useState<boolean>(false);
   const [rcaSnapshotStatus, setRcaSnapshotStatus] = useState<SnapshotStatus>('idle');
   const [takingBtoSnapshot, setTakingBtoSnapshot] = useState<boolean>(false);
@@ -439,27 +436,15 @@ export const S2POtpSection: React.FC<S2POtpSectionProps> = ({
     exportS2POtpToExcel(activeSummary, selectedStore.store_code);
   };
 
-  const captureDailySummarySnapshot = async (mode: 'standard' | 'snop_breach') => {
-    const isSnopMode = mode === 'snop_breach';
-    const isBusy = isSnopMode ? takingSnopScreenshot : takingScreenshot;
-    const setBusy = isSnopMode ? setTakingSnopScreenshot : setTakingScreenshot;
-    const setStatus = isSnopMode ? setSnopSnapshotStatus : setScreenshotStatus;
-
+  const handleTakeScreenshot = async () => {
     const analyticsRoot = analyticsContainerRef.current;
     const kpiEl = kpiGridWrapperRef.current?.querySelector('.kpi-grid') as HTMLElement | null;
-    if (!analyticsRoot || !kpiEl || !activeSummary || !selectedStore || activeSummary.days.length === 0 || isBusy) {
+    if (!analyticsRoot || !kpiEl || !activeSummary || !selectedStore || activeSummary.days.length === 0 || takingScreenshot) {
       return;
     }
 
-    setBusy(true);
-    setStatus('idle');
-
-    const hasExpandedNonSnopView = activeSummary.days.some(
-      (d) =>
-        expandedDates.has(d.dateStr) &&
-        (slotViewModes[d.dateStr] === 's2p' || slotViewModes[d.dateStr] === 'otp')
-    );
-    const needsOffscreenPortal = isSnopMode && (!snopBreachVisible || hasExpandedNonSnopView);
+    setTakingScreenshot(true);
+    setScreenshotStatus('idle');
 
     let offscreenHost: HTMLDivElement | null = null;
     try {
@@ -467,37 +452,20 @@ export const S2POtpSection: React.FC<S2POtpSectionProps> = ({
         await document.fonts.ready;
       }
 
-      if (needsOffscreenPortal) {
-        setRenderSnopPortal(true);
-        await new Promise<void>((resolve) =>
-          requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
-        );
-      }
-
-      const sourceTableEl = needsOffscreenPortal
-        ? (snopPortalHostRef.current?.firstElementChild as HTMLElement | null)
-        : dailyTableContainerRef.current;
-
+      const sourceTableEl = dailyTableContainerRef.current;
       if (!sourceTableEl) {
         throw new Error('Daily summary table element not available for snapshot.');
       }
 
       const tableClone = sourceTableEl.cloneNode(true) as HTMLElement;
-      const includeSnopColumns = isSnopMode || snopBreachVisible;
-      const minWidth = Math.max(includeSnopColumns ? 1580 : 1480, sourceTableEl.scrollWidth + 48);
-
-      if (needsOffscreenPortal) {
-        setRenderSnopPortal(false);
-      }
+      const minWidth = Math.max(snopBreachVisible ? 1580 : 1480, sourceTableEl.scrollWidth + 48);
 
       const env = createSnapshotEnvironment(minWidth);
       offscreenHost = env.offscreenHost;
       const { captureTarget, bgColor, textColor, subTextColor, borderColor } = env;
 
       const rangeText = startDate === endDate ? startDate : `${startDate} → ${endDate}`;
-      const headerTitle = isSnopMode
-        ? `${selectedStore.store_code} (${selectedStore.store_name}) — S2P, OTP+3, DPH, DSR & SNOP Breach Summary`
-        : `${selectedStore.store_code} (${selectedStore.store_name}) — S2P, OTP+3, DPH & DSR Summary`;
+      const headerTitle = `${selectedStore.store_code} (${selectedStore.store_name}) — S2P, OTP+3, DPH & DSR Summary`;
 
       captureTarget.appendChild(
         buildSnapshotHeader(
@@ -592,33 +560,143 @@ export const S2POtpSection: React.FC<S2POtpSectionProps> = ({
       captureTarget.appendChild(tableClone);
 
       const dateSlug = startDate === endDate ? startDate : `${startDate}_to_${endDate}`;
-      const filePrefix = isSnopMode ? 'SNOP-Breach-Summary' : 'S2P-OTP-Summary';
       await renderAndDownloadSnapshot({
         rootContainer: analyticsRoot,
         offscreenHost,
         captureTarget,
         bgColor,
         minWidth,
-        fileName: `${filePrefix}-${selectedStore.store_code}-${dateSlug}.png`,
+        fileName: `S2P-OTP-Summary-${selectedStore.store_code}-${dateSlug}.png`,
       });
 
-      setStatus('saved');
-      window.setTimeout(() => setStatus('idle'), 2200);
+      setScreenshotStatus('saved');
+      window.setTimeout(() => setScreenshotStatus('idle'), 2200);
     } catch (err) {
-      console.error(`Failed to capture ${isSnopMode ? 'SNOP breach' : 'S2P & OTP'} screenshot:`, err);
-      setStatus('error');
-      window.setTimeout(() => setStatus('idle'), 3000);
+      console.error('Failed to capture S2P & OTP screenshot:', err);
+      setScreenshotStatus('error');
+      window.setTimeout(() => setScreenshotStatus('idle'), 3000);
     } finally {
-      if (needsOffscreenPortal) {
-        setRenderSnopPortal(false);
-      }
       offscreenHost?.remove();
-      setBusy(false);
+      setTakingScreenshot(false);
     }
   };
 
-  const handleTakeScreenshot = () => captureDailySummarySnapshot('standard');
-  const handleTakeSnopScreenshot = () => captureDailySummarySnapshot('snop_breach');
+  const handleTakeSnopScreenshot = async () => {
+    const analyticsRoot = analyticsContainerRef.current;
+    if (!analyticsRoot || !activeSummary || !selectedStore || activeSummary.days.length === 0 || takingSnopScreenshot) {
+      return;
+    }
+
+    setTakingSnopScreenshot(true);
+    setSnopSnapshotStatus('idle');
+
+    const isMultiDay = activeSummary.days.length > 1;
+    const minWidth = isMultiDay ? 1240 : 720;
+    const { offscreenHost, captureTarget, bgColor, textColor, subTextColor, borderColor } =
+      createSnapshotEnvironment(minWidth);
+
+    const formatBreachText = (breach: number, snopPlan: number): string => {
+      const formattedDiff = breach > 0 ? `+${breach.toLocaleString()}` : breach.toLocaleString();
+      const pctStr =
+        snopPlan > 0
+          ? ` (${breach > 0 ? '+' : ''}${((breach / snopPlan) * 100).toFixed(1)}%)`
+          : '';
+      return `${formattedDiff}${pctStr}`;
+    };
+
+    try {
+      if (document.fonts?.ready) {
+        await document.fonts.ready;
+      }
+
+      const rangeText = startDate === endDate ? startDate : `${startDate} → ${endDate}`;
+      captureTarget.appendChild(
+        buildSnapshotHeader(
+          `${selectedStore.store_code} (${selectedStore.store_name}) — SNOP Plan vs Orders`,
+          `Period: ${rangeText} · ${activeSummary.days.length} ${
+            activeSummary.days.length === 1 ? 'Day' : 'Days'
+          } · ${activeSummary.overallTotalOrders.toLocaleString()} Orders`,
+          timeZone,
+          { textColor, subTextColor, borderColor }
+        )
+      );
+
+      const container = document.createElement('div');
+      container.style.display = 'grid';
+      container.style.gridTemplateColumns = isMultiDay ? 'repeat(2, minmax(0, 1fr))' : '1fr';
+      container.style.gap = '16px';
+      container.style.alignItems = 'start';
+      container.style.width = '100%';
+
+      for (const day of activeSummary.days) {
+        const dayMetrics = getDaySnopMetrics(day);
+        const dayBreach = dayMetrics.hasOngoingSlotExcluded
+          ? dayMetrics.completedBreach
+          : day.totalOrders - dayMetrics.totalSnopPlan;
+        const dayBreachDenom = dayMetrics.hasOngoingSlotExcluded
+          ? dayMetrics.completedSnopPlan
+          : dayMetrics.totalSnopPlan;
+
+        container.appendChild(
+          buildSnapshotTableCard({
+            cardTitle: `${day.formattedDate} (${day.dayOfWeek}) — ${day.dateStr}`,
+            borderColor,
+            headers: [
+              { label: 'SLOT', className: 'text-center', width: '110px' },
+              { label: 'SNOP PLAN', className: 'text-center', width: '150px' },
+              { label: 'ORDERS', className: 'text-center', width: '150px' },
+              { label: 'BREACH', className: 'text-center' },
+            ],
+            rows: day.slots.map((s) => {
+              const slotSnop = getSlotSnopPlan(day.dateStr, day.dayOfWeek, s.slotHour);
+              const slotBreach = s.ordersCount - slotSnop;
+              return [
+                { text: String(s.slotHour), className: 'text-center font-bold text-slate' },
+                { text: slotSnop.toLocaleString(), className: 'text-center font-semibold' },
+                { text: s.ordersCount.toLocaleString(), className: 'text-center font-semibold' },
+                {
+                  text: formatBreachText(slotBreach, slotSnop),
+                  className: `text-center ${slotBreach > 0 ? 'text-red font-bold' : 'text-green font-semibold'}`,
+                },
+              ];
+            }),
+            emptyText: 'No slot order data available',
+            footerCells: [
+              { text: 'Grand Total', className: 'text-center font-bold' },
+              { text: dayMetrics.totalSnopPlan.toLocaleString(), className: 'text-center font-bold' },
+              { text: day.totalOrders.toLocaleString(), className: 'text-center font-bold' },
+              {
+                text: formatBreachText(dayBreach, dayBreachDenom),
+                className: `text-center ${dayBreach > 0 ? 'text-red font-bold' : 'text-green font-bold'}`,
+              },
+            ],
+          })
+        );
+      }
+
+      captureTarget.appendChild(container);
+
+      const dateSlug = startDate === endDate ? startDate : `${startDate}_to_${endDate}`;
+      await renderAndDownloadSnapshot({
+        rootContainer: analyticsRoot,
+        offscreenHost,
+        captureTarget,
+        bgColor,
+        minWidth,
+        fileName: `SNOP-Breach-Table-${selectedStore.store_code}-${dateSlug}.png`,
+      });
+
+      setSnopSnapshotStatus('saved');
+      window.setTimeout(() => setSnopSnapshotStatus('idle'), 2200);
+    } catch (err) {
+      console.error('Failed to capture SNOP screenshot:', err);
+      setSnopSnapshotStatus('error');
+      window.setTimeout(() => setSnopSnapshotStatus('idle'), 3000);
+    } finally {
+      offscreenHost.remove();
+      setTakingSnopScreenshot(false);
+    }
+  };
 
   const handleDownloadRcaSnapshot = async () => {
     const analyticsRoot = analyticsContainerRef.current;
@@ -1188,7 +1266,7 @@ export const S2POtpSection: React.FC<S2POtpSectionProps> = ({
                 status={snopSnapshotStatus}
                 disabled={!activeSummary || activeSummary.days.length === 0 || loading}
                 onClick={() => void handleTakeSnopScreenshot()}
-                title="Capture and download a PNG snapshot including the SNOP Plan and Breach columns"
+                title="Capture and download a PNG table snapshot showing only SLOT, SNOP PLAN, ORDERS, and BREACH"
                 labels={{
                   idle: 'SNOP Screenshot',
                   loading: 'Capturing...',
@@ -1914,27 +1992,7 @@ export const S2POtpSection: React.FC<S2POtpSectionProps> = ({
           </div>
           );
 
-          return (
-            <>
-              {renderDailySummaryTable(snopBreachVisible, undefined, true)}
-              <div
-                ref={snopPortalHostRef}
-                aria-hidden="true"
-                style={{
-                  position: 'fixed',
-                  left: '-99999px',
-                  top: 0,
-                  width: 'max-content',
-                  minWidth: '1580px',
-                  pointerEvents: 'none',
-                  zIndex: -1,
-                }}
-              />
-              {renderSnopPortal &&
-                snopPortalHostRef.current &&
-                createPortal(renderDailySummaryTable(true, 'all', false), snopPortalHostRef.current)}
-            </>
-          );
+          return renderDailySummaryTable(snopBreachVisible, undefined, true);
         })()}
       </div>
 
