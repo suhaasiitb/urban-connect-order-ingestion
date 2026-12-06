@@ -330,13 +330,13 @@ export function classifyAbuseFlag(val: unknown): DnrAbuseFlag {
 }
 
 /**
- * Canonicalizes an Amazon order_id for matching between DNR files (often lacking `QC_`)
- * and ingested orders (which often carry a `QC_` prefix like `QC_405-2853124-8797901`).
+ * Canonicalizes an Amazon order_id for matching between DNR files (often bare `405-...`)
+ * and ingested orders (which carry `QC_` or `QC_IN_` prefixes like `QC_IN_404-7550680-1323526`).
  */
 export function canonicalDnrOrderId(rawOrderId: string | null | undefined): string {
   return String(rawOrderId ?? '')
     .trim()
-    .replace(/^qc_/i, '')
+    .replace(/^qc_(?:in_)?/i, '')
     .toLowerCase();
 }
 
@@ -346,11 +346,12 @@ export function canonicalDnrOrderId(rawOrderId: string | null | undefined): stri
 export function getOrderIdLookupCandidates(rawOrderId: string | null | undefined): string[] {
   const trimmed = String(rawOrderId ?? '').trim();
   if (!trimmed) return [];
-  const stripped = trimmed.replace(/^qc_/i, '').trim();
+  const stripped = trimmed.replace(/^qc_(?:in_)?/i, '').trim();
   const candidates = new Set<string>([trimmed]);
   if (stripped) {
     candidates.add(stripped);
     candidates.add(`QC_${stripped}`);
+    candidates.add(`QC_IN_${stripped}`);
   }
   return Array.from(candidates);
 }
@@ -513,7 +514,43 @@ export async function resolveDnrRecordsWithOrders(records: DnrRecord[]): Promise
     console.warn('Supabase DNR order_id rider lookup note (using fallback):', err);
   }
 
-  return applyOrderRiderMatches(records, fetchedRows);
+  const initialResult = applyOrderRiderMatches(records, fetchedRows);
+  if (initialResult.unresolvedCount === 0) {
+    return initialResult;
+  }
+
+  // Fallback to server-side substring RPC if Amazon introduces another order_id prefix/suffix
+  const stillUnresolvedIds = initialResult.records
+    .filter((r) => needsRiderResolution(r) && Boolean(r.orderId))
+    .map((r) => r.orderId);
+
+  if (stillUnresolvedIds.length > 0) {
+    try {
+      const { data: rpcRows, error: rpcErr } = await supabase.rpc(
+        'resolve_dnr_riders_by_order_ids',
+        { p_order_ids: stillUnresolvedIds }
+      );
+      if (!rpcErr && Array.isArray(rpcRows) && rpcRows.length > 0) {
+        for (const row of rpcRows as Array<{
+          input_order_id?: string | null;
+          matched_order_id?: string | null;
+          rider_name?: string | null;
+          store_code?: string | null;
+        }>) {
+          fetchedRows.push({
+            order_id: row.input_order_id || row.matched_order_id || null,
+            rider_name: row.rider_name ?? null,
+            store_code: row.store_code ?? null,
+          });
+        }
+        return applyOrderRiderMatches(records, fetchedRows);
+      }
+    } catch {
+      // Ignore if RPC unavailable in offline/test env
+    }
+  }
+
+  return initialResult;
 }
 
 /**

@@ -418,16 +418,19 @@ describe('DNR (Delivery Not Received) Service Suite', () => {
   });
 
   describe('8. Order ID -> Rider Mapping When Ride Name Column Is Absent', () => {
-    it('generates canonical keys and QC_ lookup candidates cleanly', () => {
+    it('generates canonical keys and QC_ / QC_IN_ lookup candidates cleanly', () => {
       expect(canonicalDnrOrderId('405-2853124-8797901')).toBe('405-2853124-8797901');
       expect(canonicalDnrOrderId('QC_405-2853124-8797901')).toBe('405-2853124-8797901');
+      expect(canonicalDnrOrderId('QC_IN_405-2853124-8797901')).toBe('405-2853124-8797901');
       expect(getOrderIdLookupCandidates('405-2853124-8797901')).toEqual([
         '405-2853124-8797901',
         'QC_405-2853124-8797901',
+        'QC_IN_405-2853124-8797901',
       ]);
-      expect(getOrderIdLookupCandidates('QC_405-2853124-8797901')).toEqual([
-        'QC_405-2853124-8797901',
+      expect(getOrderIdLookupCandidates('QC_IN_405-2853124-8797901')).toEqual([
+        'QC_IN_405-2853124-8797901',
         '405-2853124-8797901',
+        'QC_405-2853124-8797901',
       ]);
     });
 
