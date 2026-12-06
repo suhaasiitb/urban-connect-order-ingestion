@@ -473,6 +473,11 @@ export async function resolveDnrRecordsWithOrders(records: DnrRecord[]): Promise
     };
   }
 
+  type JoinedOrderRow = {
+    order_id: string | null;
+    rider_name: string | null;
+    stores?: { store_code?: string | null } | Array<{ store_code?: string | null }> | null;
+  };
   type MatchedOrderRow = {
     order_id: string | null;
     rider_name: string | null;
@@ -486,7 +491,7 @@ export async function resolveDnrRecordsWithOrders(records: DnrRecord[]): Promise
       const chunk = allCandidates.slice(i, i + CHUNK_SIZE);
       const { data, error } = await supabase
         .from('orders')
-        .select('order_id, rider_name, store_code')
+        .select('order_id, rider_name, stores(store_code)')
         .in('order_id', chunk);
 
       if (error) {
@@ -494,7 +499,14 @@ export async function resolveDnrRecordsWithOrders(records: DnrRecord[]): Promise
         break;
       }
       if (Array.isArray(data) && data.length > 0) {
-        fetchedRows.push(...(data as MatchedOrderRow[]));
+        for (const row of data as JoinedOrderRow[]) {
+          const storeObj = Array.isArray(row.stores) ? row.stores[0] : row.stores;
+          fetchedRows.push({
+            order_id: row.order_id,
+            rider_name: row.rider_name,
+            store_code: storeObj?.store_code ?? null,
+          });
+        }
       }
     }
   } catch (err) {
@@ -1198,7 +1210,7 @@ export async function fetchDnrSummaryForStore(
     }
 
     if (!recErr && dbRecords && dbRecords.length > 0) {
-      const mapped: DnrRecord[] = dbRecords.map((r: Record<string, unknown>) => ({
+      let mapped: DnrRecord[] = dbRecords.map((r: Record<string, unknown>) => ({
         id: String(r.id ?? ''),
         week: r.week != null ? String(r.week) : undefined,
         orderDate: r.order_date != null ? String(r.order_date) : undefined,
@@ -1213,6 +1225,33 @@ export async function fetchDnrSummaryForStore(
         scanDataDelivered: r.scan_data_delivered != null ? String(r.scan_data_delivered) : undefined,
         uploadedAt: r.uploaded_at != null ? String(r.uploaded_at) : undefined,
       }));
+
+      // Auto-heal any DNR records uploaded without Ride Name (or before orders were ingested)
+      if (mapped.some((rec) => needsRiderResolution(rec))) {
+        const resolved = await resolveDnrRecordsWithOrders(mapped);
+        if (resolved.resolvedCount > 0) {
+          const healedUpdates = resolved.records.filter(
+            (rec, idx) =>
+              needsRiderResolution(mapped[idx]) && !needsRiderResolution(rec) && Boolean(rec.orderId)
+          );
+          mapped = resolved.records;
+
+          if (healedUpdates.length > 0) {
+            void Promise.all(
+              healedUpdates.map((rec) =>
+                supabase
+                  .from('store_dnr_records')
+                  .update({
+                    rider_name: rec.riderName,
+                    normalized_name: rec.normalizedRiderName,
+                  })
+                  .eq('site_code', rec.siteCode)
+                  .eq('order_id', rec.orderId)
+              )
+            );
+          }
+        }
+      }
 
       // Merge into master records in localStorage
       const master = getAllMasterDnrRecords();
