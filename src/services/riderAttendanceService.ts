@@ -34,6 +34,7 @@ export interface RiderAttendanceRecord {
   isPresent: boolean;
   notes?: string | null;
   onboardedBy?: string | null;
+  eligibility?: string | null;
   updatedAt?: string;
   updatedBy?: string;
 }
@@ -562,7 +563,7 @@ export async function fetchStoreRiderAttendance(params: {
   storeId?: string;
   warehouseId: string;
   attendanceDate: string;
-  activeRiders?: Array<{ name: string; phone?: string }>;
+  activeRiders?: Array<{ name: string; phone?: string; eligibility?: string }>;
   shiftsMap?: Map<string, RiderShiftConfig>;
   timeZone?: string;
   referenceDate?: string;
@@ -611,7 +612,7 @@ export async function fetchStoreRiderAttendance(params: {
       : Promise.resolve(undefined);
 
   let mergedBaseRecords: RiderAttendanceRecord[] | null = null;
-  let resolvedActiveRiders: Array<{ name: string; phone?: string }> | undefined = params.activeRiders;
+  let resolvedActiveRiders: Array<{ name: string; phone?: string; eligibility?: string }> | undefined = params.activeRiders;
 
   try {
       const remoteQueryPromise =
@@ -724,6 +725,9 @@ export async function fetchStoreRiderAttendance(params: {
           if (!existing.phone && r.phone) {
             existing.phone = r.phone;
           }
+          if (r.eligibility !== undefined) {
+            existing.eligibility = r.eligibility ?? null;
+          }
         } else {
           const shift = shifts?.get(norm);
           byNorm.set(norm, {
@@ -739,6 +743,7 @@ export async function fetchStoreRiderAttendance(params: {
             slot2StartHour: shift?.slot2StartHour ?? null,
             slot2EndHour: shift?.slot2EndHour ?? null,
             onboardedBy: shift?.onboardedBy || null,
+            eligibility: r.eligibility ?? null,
             status: 'unmarked',
             isPresent: false,
           });
@@ -786,12 +791,12 @@ export async function fetchStoreRiderAttendance(params: {
   }
 
   // Build roster strictly from active riders when an active roster exists; fall back to shifts map only if no active roster is uploaded
-  const ridersMap = new Map<string, { name: string; phone?: string }>();
+  const ridersMap = new Map<string, { name: string; phone?: string; eligibility?: string }>();
   if (ridersList && ridersList.length > 0) {
     for (const r of ridersList) {
       const norm = normalizeRiderName(r.name);
       if (norm && !ridersMap.has(norm)) {
-        ridersMap.set(norm, { name: r.name, phone: r.phone });
+        ridersMap.set(norm, { name: r.name, phone: r.phone, eligibility: r.eligibility });
       }
     }
   } else if (shifts && shifts.size > 0) {
@@ -826,6 +831,7 @@ export async function fetchStoreRiderAttendance(params: {
       slot2StartHour,
       slot2EndHour,
       onboardedBy: shift?.onboardedBy || null,
+      eligibility: r.eligibility ?? null,
       status: 'unmarked', // Default to unmarked as requested by user
       isPresent: false,
     });

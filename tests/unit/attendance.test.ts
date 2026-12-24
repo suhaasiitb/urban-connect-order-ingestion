@@ -1027,5 +1027,22 @@ describe('Rider Attendance & Turn-Up Planning Suite', () => {
       expect(turnUp[6]).toBe(1);
       expect(getRidersForSlot(records, 6).map((r) => r.riderName)).toEqual(['Assigned Active']);
     });
+
+    it('propagates eligibility from activeRiders so Blocked Riders filter can hide Ineligible riders', async () => {
+      const summary = await fetchStoreRiderAttendance({
+        storeId: 'test-store-eligibility',
+        warehouseId: 'TPE2',
+        attendanceDate: '2099-12-25',
+        activeRiders: [
+          { name: 'Eligible Rider', phone: '9000000001', eligibility: 'Eligible' },
+          { name: 'Blocked Rider', phone: '9000000002', eligibility: 'Ineligible' },
+        ],
+      });
+
+      expect(summary.records).toHaveLength(2);
+      const byName = new Map(summary.records.map((r) => [r.riderName, r]));
+      expect(byName.get('Eligible Rider')?.eligibility).toBe('Eligible');
+      expect(byName.get('Blocked Rider')?.eligibility).toBe('Ineligible');
+    });
   });
 });

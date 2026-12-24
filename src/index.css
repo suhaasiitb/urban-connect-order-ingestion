@@ -10820,6 +10820,31 @@ html[data-theme="dark"] .turnup-search-box {
   border-color: var(--color-graphite);
 }
 
+.btn-blocked-riders-toggle {
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  padding: 0.35rem 0.7rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.btn-blocked-riders-toggle.active {
+  background: #fef2f2;
+  border-color: #fca5a5;
+  color: #b91c1c;
+}
+
+html[data-theme="dark"] .btn-blocked-riders-toggle {
+  border-color: var(--color-graphite);
+}
+
+html[data-theme="dark"] .btn-blocked-riders-toggle.active {
+  background: rgba(255, 92, 92, 0.14);
+  border-color: rgba(255, 92, 92, 0.45);
+  color: var(--color-crimson-signal);
+}
+
 html[data-theme="dark"] .turnup-search-input {
   color: var(--color-ghost-white);
 }

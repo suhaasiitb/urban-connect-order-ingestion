@@ -42,6 +42,7 @@ export const RiderAttendanceModal: React.FC<RiderAttendanceModalProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [filterShift, setFilterShift] = useState<string>('ALL');
   const [filterStatus, setFilterStatus] = useState<string>('ALL');
+  const [hideBlockedRiders, setHideBlockedRiders] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const wasOpenRef = useRef(false);
@@ -53,21 +54,26 @@ export const RiderAttendanceModal: React.FC<RiderAttendanceModalProps> = ({
       setSearchQuery('');
       setFilterShift('ALL');
       setFilterStatus('ALL');
+      setHideBlockedRiders(false);
       setSaveError(null);
     }
     wasOpenRef.current = isOpen;
   }, [isOpen, initialRecords]);
 
   // Derived attendance counts
-  const { presentCount, absentCount, unmarkedCount, peakSlotTurnUp } = useMemo(() => {
+  const { presentCount, absentCount, unmarkedCount, blockedCount, peakSlotTurnUp } = useMemo(() => {
     let p = 0;
     let a = 0;
     let u = 0;
+    let blocked = 0;
 
     for (const r of records) {
       if (r.status === 'present') p++;
       else if (r.status === 'absent') a++;
       else u++;
+      if ((r.eligibility || '').trim().toLowerCase() === 'ineligible') {
+        blocked++;
+      }
     }
 
     const slotTurnUp = calculateSlotTurnUpFromAttendance(records);
@@ -82,13 +88,18 @@ export const RiderAttendanceModal: React.FC<RiderAttendanceModalProps> = ({
       presentCount: p,
       absentCount: a,
       unmarkedCount: u,
+      blockedCount: blocked,
       peakSlotTurnUp: peak,
     };
   }, [records]);
 
-  // Filter records based on search query, shift filter, and status filter
+  // Filter records based on search query, shift filter, status filter, and Blocked Riders toggle
   const displayedRecords = useMemo(() => {
     let list = records;
+
+    if (hideBlockedRiders) {
+      list = list.filter((r) => (r.eligibility || '').trim().toLowerCase() !== 'ineligible');
+    }
 
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase().trim();
@@ -108,7 +119,7 @@ export const RiderAttendanceModal: React.FC<RiderAttendanceModalProps> = ({
     }
 
     return list;
-  }, [records, searchQuery, filterShift, filterStatus]);
+  }, [records, hideBlockedRiders, searchQuery, filterShift, filterStatus]);
 
   // Single rider status change
   const handleStatusChange = (indexInAll: number, newStatus: AttendanceStatus) => {
@@ -329,6 +340,16 @@ export const RiderAttendanceModal: React.FC<RiderAttendanceModalProps> = ({
                   Unmarked ({unmarkedCount})
                 </button>
               </div>
+
+              <button
+                type="button"
+                className={`segmented-btn btn-blocked-riders-toggle ${hideBlockedRiders ? 'active' : ''}`}
+                aria-pressed={hideBlockedRiders}
+                onClick={() => setHideBlockedRiders((prev) => !prev)}
+                title="When enabled, hides riders marked Ineligible in store_active_riders"
+              >
+                Blocked Riders ({blockedCount})
+              </button>
             </div>
           </div>
 
