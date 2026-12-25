@@ -10965,6 +10965,75 @@ html[data-theme="dark"] .audit-chip-unplanned {
   color: var(--color-lavender-pulse) !important;
 }
 
+/* Plan vs Actual Audit Category Remarks Modal */
+.modal-card.audit-remarks-modal {
+  max-width: 1040px;
+  width: 96%;
+}
+
+.audit-remarks-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.audit-remarks-table-wrap {
+  max-height: 56vh;
+  overflow: auto;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+}
+
+.audit-remarks-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+
+.audit-remark-select {
+  font-size: 0.78rem;
+  padding: 0.35rem 0.5rem;
+  min-width: 220px;
+}
+
+.audit-remark-saved-hint {
+  display: block;
+  margin-top: 0.2rem;
+  font-size: 0.68rem;
+  color: #15803d;
+  font-weight: 600;
+}
+
+.audit-verdict-remark-pill {
+  display: inline-block;
+  margin-top: 0.25rem;
+  padding: 0.12rem 0.45rem;
+  border-radius: 6px;
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  color: #334155;
+  font-size: 0.68rem;
+  font-weight: 600;
+  max-width: 190px;
+  white-space: normal;
+  line-height: 1.25;
+}
+
+html[data-theme="dark"] .audit-remarks-table-wrap {
+  border-color: var(--color-graphite);
+}
+
+html[data-theme="dark"] .audit-remark-saved-hint {
+  color: #4ade80;
+}
+
+html[data-theme="dark"] .audit-verdict-remark-pill {
+  background: var(--color-void-black);
+  border-color: var(--color-graphite);
+  color: var(--color-ash-gray);
+}
+
 /* ==============================================================================
    Auto-Retractable Side Navigation Panel (Light & Basedash Midnight Modes)
    ============================================================================== */

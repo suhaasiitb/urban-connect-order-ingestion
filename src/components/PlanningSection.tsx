@@ -533,6 +533,7 @@ export const PlanningSection: React.FC<PlanningSectionProps> = ({
       {planningMode === 'PLAN_VS_ACTUAL_AUDIT' && selectedStore ? (
         <PlanVsActualAuditView
           selectedStore={selectedStore}
+          currentUserName={currentUser?.full_name || currentUser?.phone || 'Admin'}
           onNavigateToForwardPlan={() => setPlanningMode('FORWARD_PLAN')}
         />
       ) : (

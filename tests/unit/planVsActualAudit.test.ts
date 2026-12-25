@@ -5,10 +5,36 @@ import {
   expandDateRange,
   fetchAvailableAuditDates,
   fetchPlanVsActualAudit,
+  fetchPlanVsActualAuditRemarks,
+  getAuditRemarkKey,
+  getAuditRemarkOptions,
+  getAuditRemarkRetentionCutoffDate,
+  LOCAL_STORAGE_AUDIT_REMARKS_PREFIX,
+  NO_SHOW_LATE_REMARK_OPTIONS,
+  savePlanVsActualAuditRemarksBatch,
+  UNPLANNED_TURNUP_REMARK_OPTIONS,
   type RiderSlotAdherence,
   type HourlySlotReconciliation,
 } from '../../src/services/planVsActualAuditService';
 import type { RiderAttendanceRecord } from '../../src/services/riderAttendanceService';
+
+if (typeof window === 'undefined') {
+  const store: Record<string, string> = {};
+  (global as unknown as { window: Record<string, unknown> }).window = {
+    localStorage: {
+      getItem: (key: string) => store[key] ?? null,
+      setItem: (key: string, value: string) => {
+        store[key] = String(value);
+      },
+      removeItem: (key: string) => {
+        delete store[key];
+      },
+      clear: () => {
+        for (const k of Object.keys(store)) delete store[k];
+      },
+    },
+  };
+}
 
 describe('Plan vs Actual Attendance & Turn-Up Audit Unit Tests', () => {
   it('formats slot hours into clean 12-hour audit labels', () => {
@@ -365,6 +391,91 @@ describe('Plan vs Actual Attendance & Turn-Up Audit Unit Tests', () => {
       expect(rpcSummary.compliantCount).toBe(1);
       expect(rpcSummary.riders[0].totalOrders).toBe(5);
       expect(rpcSummary.riders[0].actualSlots).toEqual([6, 7, 8]);
+    });
+
+    it('provides expected category dropdown remarks and enforces 30-day retention on save and fetch', async () => {
+      expect(getAuditRemarkOptions('NO_SHOW')).toEqual(NO_SHOW_LATE_REMARK_OPTIONS);
+      expect(getAuditRemarkOptions('LATE_ARRIVAL')).toEqual(NO_SHOW_LATE_REMARK_OPTIONS);
+      expect(getAuditRemarkOptions('UNPLANNED_TURNUP')).toEqual(UNPLANNED_TURNUP_REMARK_OPTIONS);
+      expect(NO_SHOW_LATE_REMARK_OPTIONS).toEqual([
+        'Defaulter- Untagged/Blocked the rider',
+        'Health issue',
+        'Vehicle Breakdown',
+        'Family emergency',
+      ]);
+      expect(UNPLANNED_TURNUP_REMARK_OPTIONS).toEqual([
+        'New Rider',
+        'unresponsive while taking attendance',
+      ]);
+
+      const cutoff = getAuditRemarkRetentionCutoffDate('Asia/Kolkata');
+      const todayIso = getAuditRemarkRetentionCutoffDate('Asia/Kolkata', cutoff);
+      expect(todayIso < cutoff).toBe(true);
+
+      const storeId = 'test-audit-remarks-store';
+      const storageKey = `${LOCAL_STORAGE_AUDIT_REMARKS_PREFIX}${storeId}`;
+      const recentDate = new Date().toISOString().slice(0, 10);
+
+      // Seed one stale remark (>30 days old) directly in localStorage
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(
+          storageKey,
+          JSON.stringify([
+            {
+              storeId,
+              warehouseId: 'TPE2',
+              auditDate: '2020-01-01',
+              normalizedName: 'stale rider',
+              riderName: 'Stale Rider',
+              category: 'NO_SHOW',
+              remarkReason: 'Health issue',
+            },
+          ])
+        );
+      }
+
+      // Attempt to save for an expired date (>30 days old) -> rejected
+      const staleSave = await savePlanVsActualAuditRemarksBatch({
+        storeId,
+        warehouseId: 'TPE2',
+        auditDate: '2020-01-01',
+        category: 'NO_SHOW',
+        entries: [
+          { riderName: 'Old Rider', normalizedName: 'old rider', remarkReason: 'Health issue' },
+        ],
+      });
+      expect(staleSave.ok).toBe(false);
+
+      // Save valid remark for today -> succeeds and prunes stale entry
+      const validSave = await savePlanVsActualAuditRemarksBatch({
+        storeId,
+        warehouseId: 'TPE2',
+        auditDate: recentDate,
+        category: 'UNPLANNED_TURNUP',
+        entries: [
+          {
+            riderName: 'Adhoc Rider',
+            normalizedName: 'adhoc rider',
+            remarkReason: 'New Rider',
+          },
+        ],
+      });
+      expect(validSave.ok).toBe(true);
+      expect(validSave.savedCount).toBe(1);
+
+      const fetched = await fetchPlanVsActualAuditRemarks({
+        storeId,
+        auditDate: recentDate,
+      });
+      expect(
+        fetched.get(getAuditRemarkKey('UNPLANNED_TURNUP', 'adhoc rider'))?.remarkReason
+      ).toBe('New Rider');
+
+      const staleFetched = await fetchPlanVsActualAuditRemarks({
+        storeId,
+        auditDate: '2020-01-01',
+      });
+      expect(staleFetched.size).toBe(0);
     });
   });
 });

@@ -24,6 +24,42 @@ import {
 } from './riderShiftService';
 
 export const LOCAL_STORAGE_AUDIT_SNAPSHOT_PREFIX = 'urban_connect_audit_snapshot_';
+export const LOCAL_STORAGE_AUDIT_REMARKS_PREFIX = 'urban_connect_audit_remarks_';
+export const AUDIT_REMARK_RETENTION_DAYS = 30;
+
+export type AuditRemarkCategory = 'NO_SHOW' | 'LATE_ARRIVAL' | 'UNPLANNED_TURNUP';
+
+export const NO_SHOW_LATE_REMARK_OPTIONS = [
+  'Defaulter- Untagged/Blocked the rider',
+  'Health issue',
+  'Vehicle Breakdown',
+  'Family emergency',
+] as const;
+
+export const UNPLANNED_TURNUP_REMARK_OPTIONS = [
+  'New Rider',
+  'unresponsive while taking attendance',
+] as const;
+
+export function getAuditRemarkOptions(category: AuditRemarkCategory): readonly string[] {
+  if (category === 'UNPLANNED_TURNUP') {
+    return UNPLANNED_TURNUP_REMARK_OPTIONS;
+  }
+  return NO_SHOW_LATE_REMARK_OPTIONS;
+}
+
+export interface PlanVsActualAuditRemark {
+  id?: string;
+  storeId: string;
+  warehouseId: string;
+  auditDate: string; // "YYYY-MM-DD"
+  normalizedName: string;
+  riderName: string;
+  category: AuditRemarkCategory;
+  remarkReason: string;
+  updatedBy?: string | null;
+  updatedAt?: string;
+}
 
 export type AdherenceCategory =
   | 'NO_SHOW'           // Marked Present, 0 orders delivered
@@ -1058,11 +1094,288 @@ export async function fetchPlanVsActualAudit(params: {
 }
 
 /**
+ * Returns the inclusive 30-day retention cutoff date ("YYYY-MM-DD") for audit remarks.
+ */
+export function getAuditRemarkRetentionCutoffDate(
+  timeZone: string = 'Asia/Kolkata',
+  todayOverride?: string
+): string {
+  const baseDate = todayOverride && /^\d{4}-\d{2}-\d{2}$/.test(todayOverride)
+    ? todayOverride
+    : getStoreTodayIsoDate(timeZone);
+  const [y, m, d] = baseDate.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+  dt.setUTCDate(dt.getUTCDate() - AUDIT_REMARK_RETENTION_DAYS);
+  const yyyy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+export function getAuditRemarkKey(category: AuditRemarkCategory, normalizedName: string): string {
+  return `${category}::${normalizeRiderName(normalizedName) || normalizedName.trim().toLowerCase()}`;
+}
+
+function getAuditRemarksStorageKey(storeId: string): string {
+  return `${LOCAL_STORAGE_AUDIT_REMARKS_PREFIX}${storeId}`;
+}
+
+function pruneAndReadLocalAuditRemarks(
+  storeId: string,
+  cutoffDate: string
+): PlanVsActualAuditRemark[] {
+  if (typeof window === 'undefined' || !window.localStorage) return [];
+  try {
+    const raw = window.localStorage.getItem(getAuditRemarksStorageKey(storeId));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const kept = (parsed as PlanVsActualAuditRemark[]).filter(
+      (r) => r && r.auditDate && r.auditDate >= cutoffDate
+    );
+    if (kept.length !== parsed.length) {
+      window.localStorage.setItem(getAuditRemarksStorageKey(storeId), JSON.stringify(kept));
+    }
+    return kept;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Loads logged audit remarks for a store and date, pruning entries older than 30 days.
+ */
+export async function fetchPlanVsActualAuditRemarks(params: {
+  storeId: string;
+  auditDate: string;
+  timeZone?: string;
+}): Promise<Map<string, PlanVsActualAuditRemark>> {
+  const { storeId, auditDate, timeZone = 'Asia/Kolkata' } = params;
+  const result = new Map<string, PlanVsActualAuditRemark>();
+  if (!storeId || !auditDate) return result;
+
+  const cutoffDate = getAuditRemarkRetentionCutoffDate(timeZone);
+  const localAll = pruneAndReadLocalAuditRemarks(storeId, cutoffDate);
+  for (const r of localAll) {
+    if (r.auditDate === auditDate) {
+      result.set(getAuditRemarkKey(r.category, r.normalizedName), r);
+    }
+  }
+
+  const isTestStore = storeId.startsWith('test-');
+  if (isTestStore || auditDate < cutoffDate) {
+    return result;
+  }
+
+  try {
+    // Best-effort prune of expired (>30 days) rows in Supabase
+    void supabase
+      .from('plan_vs_actual_audit_remarks')
+      .delete()
+      .eq('store_id', storeId)
+      .lt('audit_date', cutoffDate);
+
+    const { data, error } = await withTimeout(
+      supabase
+        .from('plan_vs_actual_audit_remarks')
+        .select(
+          'id, store_id, warehouse_id, audit_date, normalized_name, rider_name, category, remark_reason, updated_by, updated_at'
+        )
+        .eq('store_id', storeId)
+        .eq('audit_date', auditDate),
+      10000,
+      { data: null, error: null }
+    );
+
+    if (!error && Array.isArray(data)) {
+      const remoteForDate: PlanVsActualAuditRemark[] = [];
+      for (const row of data) {
+        const cat = String(row.category || '') as AuditRemarkCategory;
+        if (cat !== 'NO_SHOW' && cat !== 'LATE_ARRIVAL' && cat !== 'UNPLANNED_TURNUP') {
+          continue;
+        }
+        const item: PlanVsActualAuditRemark = {
+          id: row.id ? String(row.id) : undefined,
+          storeId: String(row.store_id || storeId),
+          warehouseId: String(row.warehouse_id || ''),
+          auditDate: String(row.audit_date || auditDate),
+          normalizedName: normalizeRiderName(row.normalized_name || row.rider_name),
+          riderName: String(row.rider_name || ''),
+          category: cat,
+          remarkReason: String(row.remark_reason || ''),
+          updatedBy: row.updated_by ? String(row.updated_by) : null,
+          updatedAt: row.updated_at ? String(row.updated_at) : undefined,
+        };
+        if (item.remarkReason) {
+          remoteForDate.push(item);
+          result.set(getAuditRemarkKey(item.category, item.normalizedName), item);
+        }
+      }
+
+      // Refresh local cache for this date with authoritative Supabase rows
+      if (typeof window !== 'undefined' && window.localStorage) {
+        const otherDates = localAll.filter((r) => r.auditDate !== auditDate);
+        window.localStorage.setItem(
+          getAuditRemarksStorageKey(storeId),
+          JSON.stringify([...otherDates, ...remoteForDate])
+        );
+      }
+    }
+  } catch (err) {
+    console.warn('Supabase fetchPlanVsActualAuditRemarks note (using local cache):', err);
+  }
+
+  return result;
+}
+
+/**
+ * Saves or clears rider audit remarks for a specific store, date, and category.
+ * Enforces the 30-day retention window on both localStorage and Supabase.
+ */
+export async function savePlanVsActualAuditRemarksBatch(params: {
+  storeId: string;
+  warehouseId: string;
+  auditDate: string;
+  category: AuditRemarkCategory;
+  entries: Array<{
+    riderName: string;
+    normalizedName: string;
+    remarkReason: string;
+  }>;
+  updatedBy?: string;
+  timeZone?: string;
+}): Promise<{ ok: boolean; error?: string; savedCount: number }> {
+  const {
+    storeId,
+    warehouseId,
+    auditDate,
+    category,
+    entries,
+    updatedBy = 'Admin',
+    timeZone = 'Asia/Kolkata',
+  } = params;
+
+  const cutoffDate = getAuditRemarkRetentionCutoffDate(timeZone);
+  if (auditDate < cutoffDate) {
+    return {
+      ok: false,
+      savedCount: 0,
+      error: `Audit remarks are stored only for the last ${AUDIT_REMARK_RETENTION_DAYS} days (since ${cutoffDate}).`,
+    };
+  }
+
+  const nowIso = new Date().toISOString();
+  const toUpsert: PlanVsActualAuditRemark[] = [];
+  const toDeleteNorms: string[] = [];
+
+  for (const entry of entries) {
+    const norm = normalizeRiderName(entry.normalizedName || entry.riderName);
+    if (!norm) continue;
+    const reason = (entry.remarkReason || '').trim();
+    if (reason) {
+      toUpsert.push({
+        storeId,
+        warehouseId: warehouseId.toUpperCase(),
+        auditDate,
+        normalizedName: norm,
+        riderName: entry.riderName.trim() || norm,
+        category,
+        remarkReason: reason,
+        updatedBy,
+        updatedAt: nowIso,
+      });
+    } else {
+      toDeleteNorms.push(norm);
+    }
+  }
+
+  // 1. Update localStorage immediately with 30-day pruning
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const existing = pruneAndReadLocalAuditRemarks(storeId, cutoffDate);
+      const entryNorms = new Set([
+        ...toUpsert.map((u) => u.normalizedName),
+        ...toDeleteNorms,
+      ]);
+      const kept = existing.filter(
+        (r) =>
+          !(
+            r.auditDate === auditDate &&
+            r.category === category &&
+            entryNorms.has(r.normalizedName)
+          )
+      );
+      window.localStorage.setItem(
+        getAuditRemarksStorageKey(storeId),
+        JSON.stringify([...kept, ...toUpsert])
+      );
+    }
+  } catch (err) {
+    console.warn('Could not save audit remarks to localStorage:', err);
+  }
+
+  // 2. Persist to Supabase unless offline/test
+  if (!storeId.startsWith('test-')) {
+    try {
+      await supabase
+        .from('plan_vs_actual_audit_remarks')
+        .delete()
+        .eq('store_id', storeId)
+        .lt('audit_date', cutoffDate);
+
+      if (toDeleteNorms.length > 0) {
+        await supabase
+          .from('plan_vs_actual_audit_remarks')
+          .delete()
+          .eq('store_id', storeId)
+          .eq('audit_date', auditDate)
+          .eq('category', category)
+          .in('normalized_name', toDeleteNorms);
+      }
+
+      if (toUpsert.length > 0) {
+        const payload = toUpsert.map((u) => ({
+          store_id: u.storeId,
+          warehouse_id: u.warehouseId,
+          audit_date: u.auditDate,
+          normalized_name: u.normalizedName,
+          rider_name: u.riderName,
+          category: u.category,
+          remark_reason: u.remarkReason,
+          updated_by: u.updatedBy || 'Admin',
+          updated_at: nowIso,
+        }));
+
+        const { error: upsertErr } = await supabase
+          .from('plan_vs_actual_audit_remarks')
+          .upsert(payload, {
+            onConflict: 'store_id,audit_date,normalized_name,category',
+          });
+
+        if (upsertErr) {
+          return {
+            ok: false,
+            savedCount: 0,
+            error: `Could not save remarks to Supabase: ${upsertErr.message}`,
+          };
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { ok: false, savedCount: 0, error: msg };
+    }
+  }
+
+  return { ok: true, savedCount: toUpsert.length };
+}
+
+/**
  * Exports the Plan vs Actual Audit to an Excel (.xlsx) workbook.
  */
 export function exportPlanVsActualAuditToExcel(
   summary: PlanVsActualAuditSummary,
-  storeName: string
+  storeName: string,
+  remarksMap?: Map<string, PlanVsActualAuditRemark>
 ): void {
   const wb = XLSX.utils.book_new();
 
@@ -1084,10 +1397,22 @@ export function exportPlanVsActualAuditToExcel(
     'Early Departure (Hours)',
     'Missed Slots',
     'Adherence Verdict',
+    'Audit Remark',
   ];
 
   const riderRows: Array<Array<string | number>> = [riderHeaders];
   for (const r of summary.riders) {
+    const remarkCat: AuditRemarkCategory | null =
+      r.adherenceCategory === 'NO_SHOW' ||
+      r.adherenceCategory === 'LATE_ARRIVAL' ||
+      r.adherenceCategory === 'UNPLANNED_TURNUP'
+        ? r.adherenceCategory
+        : null;
+    const remarkReason =
+      remarkCat && remarksMap
+        ? remarksMap.get(getAuditRemarkKey(remarkCat, r.normalizedName))?.remarkReason || ''
+        : '';
+
     riderRows.push([
       r.riderName,
       r.phone || '',
@@ -1105,6 +1430,7 @@ export function exportPlanVsActualAuditToExcel(
       r.earlyDepartureHours > 0 ? r.earlyDepartureHours : 0,
       r.allMissedSlots.length > 0 ? r.allMissedSlots.map(formatAuditSlotLabel).join(', ') : 'None',
       r.adherenceBadgeText.replace(/[🔴🟡🟠🟢🟣⚫⚪]/gu, '').trim(),
+      remarkReason,
     ]);
   }
 

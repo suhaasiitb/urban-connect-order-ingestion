@@ -4,19 +4,26 @@ import {
   type PlanVsActualAuditSummary,
   type HourlySlotReconciliation,
   type AdherenceCategory,
+  type AuditRemarkCategory,
+  type PlanVsActualAuditRemark,
   fetchPlanVsActualAudit,
+  fetchPlanVsActualAuditRemarks,
   fetchAvailableAuditDates,
   exportPlanVsActualAuditToExcel,
   formatAuditSlotLabel,
+  getAuditRemarkKey,
 } from '../services/planVsActualAuditService';
+import { AuditCategoryRemarksModal } from './AuditCategoryRemarksModal';
 
 interface PlanVsActualAuditViewProps {
   selectedStore: StoreMaster;
+  currentUserName?: string;
   onNavigateToForwardPlan?: () => void;
 }
 
 export const PlanVsActualAuditView: React.FC<PlanVsActualAuditViewProps> = ({
   selectedStore,
+  currentUserName = 'Admin',
   onNavigateToForwardPlan,
 }) => {
   const [availableDates, setAvailableDates] = useState<string[]>([]);
@@ -31,6 +38,12 @@ export const PlanVsActualAuditView: React.FC<PlanVsActualAuditViewProps> = ({
 
   // Slot modal inspection state
   const [inspectedSlot, setInspectedSlot] = useState<HourlySlotReconciliation | null>(null);
+
+  // Category remarks popup modal state (No-Shows, Late Arrivals, Unplanned Turn-Up)
+  const [remarksModalCategory, setRemarksModalCategory] = useState<AuditRemarkCategory | null>(null);
+  const [auditRemarksMap, setAuditRemarksMap] = useState<Map<string, PlanVsActualAuditRemark>>(
+    new Map()
+  );
 
   // Compute store's current local date (today)
   const todayStr = useMemo(() => {
@@ -84,20 +97,28 @@ export const PlanVsActualAuditView: React.FC<PlanVsActualAuditViewProps> = ({
     };
   }, [selectedStore, todayStr]);
 
-  // Load audit data for selected date
+  // Load audit data and logged category remarks for selected date
   const loadAuditData = useCallback(async () => {
     if (!selectedDate || !selectedStore) return;
     setLoading(true);
     setError(null);
 
-    const res = await fetchPlanVsActualAudit({
-      storeId: selectedStore.id,
-      warehouseId: selectedStore.store_code,
-      dateStr: selectedDate,
-      timeZone: selectedStore.timezone || 'Asia/Kolkata',
-    });
+    const [res, remarks] = await Promise.all([
+      fetchPlanVsActualAudit({
+        storeId: selectedStore.id,
+        warehouseId: selectedStore.store_code,
+        dateStr: selectedDate,
+        timeZone: selectedStore.timezone || 'Asia/Kolkata',
+      }),
+      fetchPlanVsActualAuditRemarks({
+        storeId: selectedStore.id,
+        auditDate: selectedDate,
+        timeZone: selectedStore.timezone || 'Asia/Kolkata',
+      }),
+    ]);
 
     setLoading(false);
+    setAuditRemarksMap(remarks);
     if (res.error) {
       setError(res.error);
     } else if (res.data) {
@@ -300,7 +321,7 @@ export const PlanVsActualAuditView: React.FC<PlanVsActualAuditViewProps> = ({
               className="btn-export-excel"
               onClick={() =>
                 summary &&
-                exportPlanVsActualAuditToExcel(summary, selectedStore.store_name)
+                exportPlanVsActualAuditToExcel(summary, selectedStore.store_name, auditRemarksMap)
               }
               disabled={!summary || !summary.hasOrderData || summary.riders.length === 0}
               title={summary?.hasOrderData ? 'Export Plan vs Actual Audit to Excel' : 'Data not available to export'}
@@ -506,9 +527,9 @@ export const PlanVsActualAuditView: React.FC<PlanVsActualAuditViewProps> = ({
 
           {/* Card 2: No-Shows (False Present) */}
           <div
-            className={`kpi-card kpi-card-interactive ${categoryFilter === 'NO_SHOW' ? 'kpi-card-active' : ''}`}
-            onClick={() => setCategoryFilter((prev) => (prev === 'NO_SHOW' ? 'ALL' : 'NO_SHOW'))}
-            title="Click to filter to No-Show riders"
+            className={`kpi-card kpi-card-interactive ${remarksModalCategory === 'NO_SHOW' ? 'kpi-card-active' : ''}`}
+            onClick={() => setRemarksModalCategory('NO_SHOW')}
+            title="Click to open No-Shows list and log remarks"
           >
             <div className="kpi-header-row">
               <span className="kpi-label">No-Shows (False Present)</span>
@@ -525,14 +546,16 @@ export const PlanVsActualAuditView: React.FC<PlanVsActualAuditViewProps> = ({
             <strong className={`kpi-value ${summary.noShowCount > 0 ? 'text-red' : 'text-slate'}`}>
               {summary.noShowCount} Riders
             </strong>
-            <span className="kpi-sub">Marked Present but 0 orders delivered</span>
+            <span className="kpi-sub">
+              Marked Present but 0 orders delivered • Click to log remarks
+            </span>
           </div>
 
           {/* Card 3: Late Arrivals */}
           <div
-            className={`kpi-card kpi-card-interactive ${categoryFilter === 'LATE_ARRIVAL' ? 'kpi-card-active' : ''}`}
-            onClick={() => setCategoryFilter((prev) => (prev === 'LATE_ARRIVAL' ? 'ALL' : 'LATE_ARRIVAL'))}
-            title="Click to filter to Late Arrival riders"
+            className={`kpi-card kpi-card-interactive ${remarksModalCategory === 'LATE_ARRIVAL' ? 'kpi-card-active' : ''}`}
+            onClick={() => setRemarksModalCategory('LATE_ARRIVAL')}
+            title="Click to open Late Arrivals list and log remarks"
           >
             <div className="kpi-header-row">
               <span className="kpi-label">Late Arrivals (Missed Slots)</span>
@@ -551,7 +574,7 @@ export const PlanVsActualAuditView: React.FC<PlanVsActualAuditViewProps> = ({
             </strong>
             <span className="kpi-sub">
               {summary.lateArrivalCount > 0
-                ? `Avg ${summary.avgLateArrivalHours}h delayed starting slot`
+                ? `Avg ${summary.avgLateArrivalHours}h delayed • Click to log remarks`
                 : 'Zero late arrivals detected'}
             </span>
           </div>
@@ -572,9 +595,9 @@ export const PlanVsActualAuditView: React.FC<PlanVsActualAuditViewProps> = ({
 
           {/* Card 5: Unplanned Turn-Up */}
           <div
-            className={`kpi-card kpi-card-interactive ${categoryFilter === 'UNPLANNED_TURNUP' ? 'kpi-card-active' : ''}`}
-            onClick={() => setCategoryFilter((prev) => (prev === 'UNPLANNED_TURNUP' ? 'ALL' : 'UNPLANNED_TURNUP'))}
-            title="Click to filter to Unplanned riders"
+            className={`kpi-card kpi-card-interactive ${remarksModalCategory === 'UNPLANNED_TURNUP' ? 'kpi-card-active' : ''}`}
+            onClick={() => setRemarksModalCategory('UNPLANNED_TURNUP')}
+            title="Click to open Unplanned Turn-Up list and log remarks"
           >
             <div className="kpi-header-row">
               <span className="kpi-label">Unplanned Turn-Up</span>
@@ -585,7 +608,9 @@ export const PlanVsActualAuditView: React.FC<PlanVsActualAuditViewProps> = ({
             <strong className="kpi-value text-blue">
               {summary.unplannedTurnUpCount} Riders
             </strong>
-            <span className="kpi-sub">Marked Absent/Unmarked but worked</span>
+            <span className="kpi-sub">
+              Marked Absent/Unmarked but worked • Click to log remarks
+            </span>
           </div>
         </div>
 
@@ -923,9 +948,27 @@ export const PlanVsActualAuditView: React.FC<PlanVsActualAuditViewProps> = ({
 
                       {/* Audit Verdict Badge */}
                       <td className="text-center">
-                        <span className={`adherence-badge adherence-${row.adherenceSeverity}`}>
-                          {row.adherenceBadgeText}
-                        </span>
+                        <div className="flex-col items-center justify-center gap-xs">
+                          <span className={`adherence-badge adherence-${row.adherenceSeverity}`}>
+                            {row.adherenceBadgeText}
+                          </span>
+                          {(row.adherenceCategory === 'NO_SHOW' ||
+                            row.adherenceCategory === 'LATE_ARRIVAL' ||
+                            row.adherenceCategory === 'UNPLANNED_TURNUP') && (() => {
+                            const remarkObj = auditRemarksMap.get(
+                              getAuditRemarkKey(row.adherenceCategory, row.normalizedName)
+                            );
+                            if (!remarkObj?.remarkReason) return null;
+                            return (
+                              <span
+                                className="audit-verdict-remark-pill"
+                                title={`Logged${remarkObj.updatedBy ? ` by ${remarkObj.updatedBy}` : ''}: ${remarkObj.remarkReason}`}
+                              >
+                                💬 {remarkObj.remarkReason}
+                              </span>
+                            );
+                          })()}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -1039,6 +1082,25 @@ export const PlanVsActualAuditView: React.FC<PlanVsActualAuditViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* 7. Category Remarks Modal (No-Shows, Late Arrivals, Unplanned Turn-Up) */}
+      {summary && (
+        <AuditCategoryRemarksModal
+          isOpen={Boolean(remarksModalCategory)}
+          onClose={() => setRemarksModalCategory(null)}
+          category={remarksModalCategory}
+          storeId={selectedStore.id}
+          warehouseId={selectedStore.store_code}
+          storeName={selectedStore.store_name}
+          auditDate={selectedDate}
+          formattedDate={summary.formattedDate || formatDateLabel(selectedDate)}
+          timeZone={selectedStore.timezone || 'Asia/Kolkata'}
+          riders={summary.riders}
+          existingRemarks={auditRemarksMap}
+          currentUserName={currentUserName}
+          onSaved={(updatedMap) => setAuditRemarksMap(updatedMap)}
+        />
       )}
     </div>
   );
