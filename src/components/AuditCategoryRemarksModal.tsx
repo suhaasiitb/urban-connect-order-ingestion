@@ -25,6 +25,11 @@ interface AuditCategoryRemarksModalProps {
   existingRemarks: Map<string, PlanVsActualAuditRemark>;
   currentUserName?: string;
   onSaved: (updatedMap: Map<string, PlanVsActualAuditRemark>) => void;
+  onDownloadReport?: (
+    category: AuditRemarkCategory,
+    remarksOverride?: Map<string, PlanVsActualAuditRemark>
+  ) => Promise<void>;
+  downloadingReport?: boolean;
 }
 
 const CATEGORY_META: Record<
@@ -65,6 +70,8 @@ export const AuditCategoryRemarksModal: React.FC<AuditCategoryRemarksModalProps>
   existingRemarks,
   currentUserName = 'Admin',
   onSaved,
+  onDownloadReport,
+  downloadingReport = false,
 }) => {
   const [draftReasons, setDraftReasons] = useState<Map<string, string>>(new Map());
   const [searchQuery, setSearchQuery] = useState('');
@@ -123,6 +130,32 @@ export const AuditCategoryRemarksModal: React.FC<AuditCategoryRemarksModalProps>
   };
 
   const loggedCount = Array.from(draftReasons.values()).filter((v) => v.trim() !== '').length;
+
+  const handleDownloadClick = () => {
+    if (!onDownloadReport || !category) return;
+    const overrideMap = new Map(existingRemarks);
+    const nowIso = new Date().toISOString();
+    for (const r of categoryRiders) {
+      const key = getAuditRemarkKey(category, r.normalizedName);
+      const reason = (draftReasons.get(r.normalizedName) || '').trim();
+      if (reason) {
+        overrideMap.set(key, {
+          storeId,
+          warehouseId: warehouseId.toUpperCase(),
+          auditDate,
+          normalizedName: r.normalizedName,
+          riderName: r.riderName,
+          category,
+          remarkReason: reason,
+          updatedBy: currentUserName,
+          updatedAt: nowIso,
+        });
+      } else {
+        overrideMap.delete(key);
+      }
+    }
+    void onDownloadReport(category, overrideMap);
+  };
 
   const handleSave = async () => {
     if (!isWithinRetention) {
@@ -390,6 +423,17 @@ export const AuditCategoryRemarksModal: React.FC<AuditCategoryRemarksModalProps>
         </div>
 
         <div className="modal-footer">
+          {onDownloadReport && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={handleDownloadClick}
+              disabled={saving || downloadingReport}
+              title="Download PNG report with total riders, reasons pivot, and 3-day improvement trend"
+            >
+              {downloadingReport ? '⏳ Generating PNG...' : '📷 Download Report'}
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-secondary btn-sm"

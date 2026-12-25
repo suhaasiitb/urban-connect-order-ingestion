@@ -1,3 +1,5 @@
+import type { AuditCategoryReportSummary } from '../services/planVsActualAuditService';
+
 export interface SnapshotThemeColors {
   bgColor: string;
   textColor: string;
@@ -627,4 +629,272 @@ export async function downloadDelayedOrdersReport(params: {
       captureTarget.appendChild(warningBox);
     },
   });
+}
+
+/**
+ * Renders and downloads a PNG image report for No-Shows (False Present),
+ * Late Arrivals (Missed Slots), or Unplanned Turn-Up matching the OTP Breach / BTO RCA visual layout.
+ * Includes Total Riders, Reason vs Rider Count pivot, 3-day trend comparison, and Rider breakdown.
+ */
+export async function downloadAuditCategoryReportPng(params: {
+  rootContainer: HTMLElement;
+  categoryTitle: string;
+  fileSlug: string;
+  storeCode: string;
+  storeName: string;
+  timeZone: string;
+  report: AuditCategoryReportSummary;
+}): Promise<void> {
+  const { rootContainer, categoryTitle, fileSlug, storeCode, storeName, timeZone, report } = params;
+  const minWidth = 1480;
+  const { offscreenHost, captureTarget, bgColor, textColor, subTextColor, borderColor } =
+    createSnapshotEnvironment(minWidth);
+
+  try {
+    if (document.fonts?.ready) {
+      await document.fonts.ready;
+    }
+
+    const coveragePct =
+      report.totalRiders > 0 ? Math.round((report.loggedCount / report.totalRiders) * 100) : 100;
+
+    let trendSummaryText = 'No prior 3-day baseline';
+    let trendValueText = 'No Prior Data';
+    let trendAccentColor = subTextColor;
+    if (report.trendDirection === 'improved' && report.deltaVs3DayAvg !== null) {
+      const absDelta = Math.abs(report.deltaVs3DayAvg).toFixed(1);
+      const pctText =
+        report.improvementPctVs3DayAvg !== null
+          ? ` (${Math.abs(report.improvementPctVs3DayAvg).toFixed(1)}% Better)`
+          : '';
+      trendValueText = `↓ ${absDelta} Riders${pctText}`;
+      trendSummaryText = `Improved vs ${report.prior3DayAvg?.toFixed(1)} 3-day avg`;
+      trendAccentColor = '#16a34a';
+    } else if (report.trendDirection === 'worsened' && report.deltaVs3DayAvg !== null) {
+      const absDelta = Math.abs(report.deltaVs3DayAvg).toFixed(1);
+      const pctText =
+        report.improvementPctVs3DayAvg !== null
+          ? ` (+${Math.abs(report.improvementPctVs3DayAvg).toFixed(1)}% Worse)`
+          : '';
+      trendValueText = `↑ +${absDelta} Riders${pctText}`;
+      trendSummaryText = `Worsened vs ${report.prior3DayAvg?.toFixed(1)} 3-day avg`;
+      trendAccentColor = '#dc2626';
+    } else if (report.trendDirection === 'unchanged') {
+      trendValueText = '→ 0.0 Riders (Same)';
+      trendSummaryText = `Matches ${report.prior3DayAvg?.toFixed(1)} 3-day avg`;
+    }
+
+    captureTarget.appendChild(
+      buildSnapshotHeader(
+        `${storeCode} (${storeName}) — ${categoryTitle} Report`,
+        `Audit Date: ${report.auditDate} · Total Riders: ${report.totalRiders} · ${report.loggedCount}/${report.totalRiders} Reasons Logged (${coveragePct}%) · ${trendSummaryText}`,
+        timeZone,
+        { textColor, subTextColor, borderColor }
+      )
+    );
+
+    // KPI Summary Strip
+    const kpiStrip = document.createElement('div');
+    kpiStrip.style.display = 'grid';
+    kpiStrip.style.gridTemplateColumns = 'repeat(3, minmax(0, 1fr))';
+    kpiStrip.style.gap = '14px';
+    kpiStrip.style.width = '100%';
+
+    const makeKpiBox = (label: string, value: string, sub: string, valueColor: string) => {
+      const card = document.createElement('div');
+      card.className = 's2p-slot-breakdown-card';
+      card.style.border = `1px solid ${borderColor}`;
+      card.style.borderRadius = '10px';
+      card.style.padding = '12px 14px';
+      card.style.display = 'flex';
+      card.style.flexDirection = 'column';
+      card.style.gap = '4px';
+
+      const lblEl = document.createElement('span');
+      lblEl.textContent = label;
+      lblEl.style.fontSize = '11px';
+      lblEl.style.fontWeight = '700';
+      lblEl.style.textTransform = 'uppercase';
+      lblEl.style.letterSpacing = '0.03em';
+      lblEl.style.color = subTextColor;
+
+      const valEl = document.createElement('strong');
+      valEl.textContent = value;
+      valEl.style.fontSize = '20px';
+      valEl.style.fontWeight = '800';
+      valEl.style.color = valueColor;
+
+      const subEl = document.createElement('span');
+      subEl.textContent = sub;
+      subEl.style.fontSize = '12px';
+      subEl.style.color = subTextColor;
+
+      card.append(lblEl, valEl, subEl);
+      return card;
+    };
+
+    kpiStrip.append(
+      makeKpiBox(
+        `Total ${categoryTitle}`,
+        `${report.totalRiders} ${report.totalRiders === 1 ? 'Rider' : 'Riders'}`,
+        `${report.loggedCount} of ${report.totalRiders} remarks logged (${coveragePct}%)`,
+        report.totalRiders > 0 ? '#dc2626' : '#16a34a'
+      ),
+      makeKpiBox(
+        'Last 3 Days Average',
+        report.prior3DayAvg !== null ? `${report.prior3DayAvg.toFixed(1)} Riders` : 'N/A',
+        report.prior3Days
+          .map((d) => `${d.formattedDate}: ${d.hasData ? d.count : '—'}`)
+          .join(' · '),
+        textColor
+      ),
+      makeKpiBox(
+        '3-Day Trend Improvement',
+        trendValueText,
+        trendSummaryText,
+        trendAccentColor
+      )
+    );
+    captureTarget.appendChild(kpiStrip);
+
+    // 3-Column Pivot & Breakdown Grid
+    const grid = document.createElement('div');
+    grid.style.display = 'grid';
+    grid.style.gridTemplateColumns = 'minmax(360px, 1fr) minmax(360px, 1fr) minmax(520px, 1.3fr)';
+    grid.style.gap = '16px';
+    grid.style.alignItems = 'start';
+    grid.style.width = '100%';
+
+    // 1. Reasons vs Count Pivot
+    grid.appendChild(
+      buildSnapshotTableCard({
+        cardTitle: '1. Reason vs Rider Count',
+        borderColor,
+        headers: [
+          { label: 'Remark Reason' },
+          { label: 'Riders', className: 'text-center', width: '90px' },
+          { label: 'Share %', className: 'text-center', width: '78px' },
+        ],
+        rows: report.byReason.map((r) => [
+          { text: r.reason, className: r.isPending ? 'text-muted' : 'font-semibold' },
+          { text: String(r.count), className: 'text-center font-bold text-red' },
+          { text: `${r.pct.toFixed(1)}%`, className: 'text-center font-mono text-xs' },
+        ]),
+        emptyText: `0 riders in ${categoryTitle}`,
+        footerCells: [
+          { text: 'Grand Total', className: 'font-bold' },
+          {
+            text: String(report.totalRiders),
+            className: `text-center font-bold ${report.totalRiders > 0 ? 'text-red' : 'text-green'}`,
+          },
+          {
+            text: report.totalRiders > 0 ? '100.0%' : '0.0%',
+            className: 'text-center font-bold font-mono text-xs',
+          },
+        ],
+      })
+    );
+
+    // 2. Last 3 Days Trend vs Selected Date
+    const trendRows: SnapshotTableCell[][] = [
+      ...report.prior3Days.map((d): SnapshotTableCell[] => {
+        let vsSelected = 'No data';
+        let vsClass = 'text-center text-muted text-xs';
+        if (d.hasData && d.count !== null) {
+          const diff = report.totalRiders - d.count;
+          if (diff < 0) {
+            vsSelected = `↓ ${Math.abs(diff)} better`;
+            vsClass = 'text-center font-bold text-green text-xs';
+          } else if (diff > 0) {
+            vsSelected = `↑ +${diff} worse`;
+            vsClass = 'text-center font-bold text-red text-xs';
+          } else {
+            vsSelected = '→ Same';
+            vsClass = 'text-center font-semibold text-xs';
+          }
+        }
+        return [
+          { text: `${d.formattedDate} (${d.dateStr})`, className: 'font-semibold' },
+          { text: d.hasData && d.count !== null ? String(d.count) : '—', className: 'text-center font-bold' },
+          { text: vsSelected, className: vsClass },
+        ];
+      }),
+      [
+        { text: '3-Day Average (Prior 3d)', className: 'font-bold' },
+        {
+          text: report.prior3DayAvg !== null ? report.prior3DayAvg.toFixed(1) : '—',
+          className: 'text-center font-bold',
+        },
+        {
+          text: trendValueText,
+          className: `text-center font-bold text-xs ${
+            report.trendDirection === 'improved'
+              ? 'text-green'
+              : report.trendDirection === 'worsened'
+              ? 'text-red'
+              : ''
+          }`,
+        },
+      ],
+      [
+        { text: `Selected (${report.auditDate})`, className: 'font-bold' },
+        {
+          text: String(report.totalRiders),
+          className: `text-center font-bold ${report.totalRiders > 0 ? 'text-red' : 'text-green'}`,
+        },
+        { text: 'Current Audit', className: 'text-center text-xs font-semibold' },
+      ],
+    ];
+
+    grid.appendChild(
+      buildSnapshotTableCard({
+        cardTitle: '2. Last 3 Days Trend (No. of Riders)',
+        borderColor,
+        headers: [
+          { label: 'Date / Window' },
+          { label: 'Riders', className: 'text-center', width: '85px' },
+          { label: 'vs Selected', className: 'text-center', width: '135px' },
+        ],
+        rows: trendRows,
+        emptyText: 'No trend data',
+      })
+    );
+
+    // 3. Rider List with Reason
+    grid.appendChild(
+      buildSnapshotTableCard({
+        cardTitle: '3. Rider Breakdown & Logged Reasons',
+        borderColor,
+        headers: [
+          { label: 'Rider Name' },
+          { label: 'Shift / Window', width: '155px' },
+          { label: 'Remark Reason', width: '215px' },
+        ],
+        rows: report.riderRows.map((r) => [
+          { text: r.riderName, className: 'font-semibold' },
+          { text: `${r.shiftLabel} · ${r.detailLabel}`, className: 'text-xs text-muted' },
+          { text: r.reason, className: r.isPending ? 'text-muted text-xs' : 'font-semibold text-xs' },
+        ]),
+        emptyText: `0 riders in ${categoryTitle}`,
+        footerCells: [
+          { text: 'Total Riders', className: 'font-bold' },
+          { text: `${report.totalRiders} Riders`, className: 'font-bold' },
+          { text: `${report.loggedCount}/${report.totalRiders} Logged`, className: 'font-bold text-xs' },
+        ],
+      })
+    );
+
+    captureTarget.appendChild(grid);
+
+    await renderAndDownloadSnapshot({
+      rootContainer,
+      offscreenHost,
+      captureTarget,
+      bgColor,
+      minWidth,
+      fileName: `Audit-${fileSlug}-${storeCode}-${report.auditDate}.png`,
+    });
+  } finally {
+    offscreenHost.remove();
+  }
 }

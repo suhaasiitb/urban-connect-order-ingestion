@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildAuditCategoryReportSummary,
   computePlanVsActualAudit,
   formatAuditSlotLabel,
   expandDateRange,
@@ -476,6 +477,108 @@ describe('Plan vs Actual Attendance & Turn-Up Audit Unit Tests', () => {
         auditDate: '2020-01-01',
       });
       expect(staleFetched.size).toBe(0);
+    });
+
+    it('computes Reason vs Count pivot and 3-day rider improvement trend for category reports', () => {
+      const makeSummary = (auditDate: string, lateCount: number, riderNames: string[]) => ({
+        storeId: 'store-tpe2',
+        warehouseId: 'TPE2',
+        auditDate,
+        formattedDate: auditDate,
+        hasData: true,
+        hasOrderData: true,
+        hasAttendanceData: true,
+        totalOrdersCount: 20,
+        totalRosterCount: 10,
+        plannedPresentCount: 10,
+        plannedWorkedCount: 8,
+        actualWorkedCount: 8,
+        turnUpRatePct: 80,
+        noShowCount: 0,
+        lateArrivalCount: lateCount,
+        avgLateArrivalHours: 1.5,
+        earlyDepartureCount: 0,
+        totalMissedSlotHours: 3,
+        unplannedTurnUpCount: 0,
+        compliantCount: 7,
+        hourlySlots: [],
+        riders: riderNames.map((name) => ({
+          riderName: name,
+          normalizedName: name.toLowerCase(),
+          phone: '9000000001',
+          onboardedBy: null,
+          shiftType: 'Morning Shift',
+          scheduledStartHour: 6,
+          scheduledEndHour: 14,
+          scheduledSlots: [6, 7, 8, 9, 10, 11, 12, 13],
+          attendanceStatus: 'present' as const,
+          isPresentMarked: true,
+          actualSlots: [7, 8, 9],
+          firstOrderHour: 7,
+          lastOrderHour: 9,
+          totalOrders: 5,
+          totalHoursClocked: 3,
+          lateArrivalHours: 1,
+          earlyDepartureHours: 0,
+          missedStartingSlots: [6],
+          missedEndingSlots: [],
+          allMissedSlots: [6],
+          adherenceCategory: 'LATE_ARRIVAL' as const,
+          adherenceBadgeText: '🟡 1h Late',
+          adherenceSeverity: 'warning' as const,
+        })),
+      });
+
+      const currentSummary = makeSummary('2026-12-25', 3, ['Rider One', 'Rider Two', 'Rider Three']);
+      const remarksMap = new Map([
+        [
+          getAuditRemarkKey('LATE_ARRIVAL', 'rider one'),
+          {
+            storeId: 'store-tpe2',
+            warehouseId: 'TPE2',
+            auditDate: '2026-12-25',
+            normalizedName: 'rider one',
+            riderName: 'Rider One',
+            category: 'LATE_ARRIVAL' as const,
+            remarkReason: 'Vehicle Breakdown',
+          },
+        ],
+        [
+          getAuditRemarkKey('LATE_ARRIVAL', 'rider two'),
+          {
+            storeId: 'store-tpe2',
+            warehouseId: 'TPE2',
+            auditDate: '2026-12-25',
+            normalizedName: 'rider two',
+            riderName: 'Rider Two',
+            category: 'LATE_ARRIVAL' as const,
+            remarkReason: 'Vehicle Breakdown',
+          },
+        ],
+      ]);
+
+      // Prior 3 days: 6, 6, 6 -> 3-day avg = 6.0; current = 3 -> 50% improvement (-3.0 riders)
+      const report = buildAuditCategoryReportSummary({
+        category: 'LATE_ARRIVAL',
+        summary: currentSummary,
+        remarksMap,
+        priorDays: [
+          { dateStr: '2026-12-22', summary: makeSummary('2026-12-22', 6, []) },
+          { dateStr: '2026-12-23', summary: makeSummary('2026-12-23', 6, []) },
+          { dateStr: '2026-12-24', summary: makeSummary('2026-12-24', 6, []) },
+        ],
+      });
+
+      expect(report.totalRiders).toBe(3);
+      expect(report.loggedCount).toBe(2);
+      expect(report.byReason).toEqual([
+        { reason: 'Vehicle Breakdown', count: 2, pct: 66.7, isPending: false },
+        { reason: 'Pending Remark', count: 1, pct: 33.3, isPending: true },
+      ]);
+      expect(report.prior3DayAvg).toBe(6);
+      expect(report.deltaVs3DayAvg).toBe(-3);
+      expect(report.improvementPctVs3DayAvg).toBe(50);
+      expect(report.trendDirection).toBe('improved');
     });
   });
 });

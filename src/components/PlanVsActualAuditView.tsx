@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { StoreMaster } from '../domain/types';
 import {
   type PlanVsActualAuditSummary,
@@ -6,6 +6,8 @@ import {
   type AdherenceCategory,
   type AuditRemarkCategory,
   type PlanVsActualAuditRemark,
+  buildAuditCategoryReportSummary,
+  fetchAuditCategoryPrior3Days,
   fetchPlanVsActualAudit,
   fetchPlanVsActualAuditRemarks,
   fetchAvailableAuditDates,
@@ -13,6 +15,7 @@ import {
   formatAuditSlotLabel,
   getAuditRemarkKey,
 } from '../services/planVsActualAuditService';
+import { downloadAuditCategoryReportPng } from '../utils/snapshotExport';
 import { AuditCategoryRemarksModal } from './AuditCategoryRemarksModal';
 
 interface PlanVsActualAuditViewProps {
@@ -44,6 +47,8 @@ export const PlanVsActualAuditView: React.FC<PlanVsActualAuditViewProps> = ({
   const [auditRemarksMap, setAuditRemarksMap] = useState<Map<string, PlanVsActualAuditRemark>>(
     new Map()
   );
+  const [downloadingCategory, setDownloadingCategory] = useState<AuditRemarkCategory | null>(null);
+  const rootContainerRef = useRef<HTMLDivElement>(null);
 
   // Compute store's current local date (today)
   const todayStr = useMemo(() => {
@@ -126,6 +131,54 @@ export const PlanVsActualAuditView: React.FC<PlanVsActualAuditViewProps> = ({
     }
   }, [selectedStore, selectedDate]);
 
+  const handleDownloadCategoryReport = useCallback(
+    async (
+      category: AuditRemarkCategory,
+      remarksOverride?: Map<string, PlanVsActualAuditRemark>
+    ) => {
+      if (!summary || !rootContainerRef.current || downloadingCategory) return;
+      setDownloadingCategory(category);
+      try {
+        const timeZone = selectedStore.timezone || 'Asia/Kolkata';
+        const priorDays = await fetchAuditCategoryPrior3Days({
+          storeId: selectedStore.id,
+          warehouseId: selectedStore.store_code,
+          auditDate: summary.auditDate,
+          timeZone,
+        });
+
+        const report = buildAuditCategoryReportSummary({
+          category,
+          summary,
+          remarksMap: remarksOverride ?? auditRemarksMap,
+          priorDays,
+        });
+
+        const metaMap: Record<AuditRemarkCategory, { title: string; slug: string }> = {
+          NO_SHOW: { title: 'No-Shows (False Present)', slug: 'No-Shows' },
+          LATE_ARRIVAL: { title: 'Late Arrivals (Missed Slots)', slug: 'Late-Arrivals' },
+          UNPLANNED_TURNUP: { title: 'Unplanned Turn-Up', slug: 'Unplanned-TurnUp' },
+        };
+        const meta = metaMap[category];
+
+        await downloadAuditCategoryReportPng({
+          rootContainer: rootContainerRef.current,
+          categoryTitle: meta.title,
+          fileSlug: meta.slug,
+          storeCode: selectedStore.store_code,
+          storeName: selectedStore.store_name,
+          timeZone,
+          report,
+        });
+      } catch (err) {
+        console.error('Failed to download audit category PNG report:', err);
+      } finally {
+        setDownloadingCategory(null);
+      }
+    },
+    [summary, downloadingCategory, selectedStore, auditRemarksMap]
+  );
+
   useEffect(() => {
     void loadAuditData();
   }, [loadAuditData]);
@@ -204,7 +257,7 @@ export const PlanVsActualAuditView: React.FC<PlanVsActualAuditViewProps> = ({
   }, [summary, categoryFilter, searchQuery]);
 
   return (
-    <div className="plan-audit-container">
+    <div ref={rootContainerRef} className="plan-audit-container">
       {/* 1. Header Toolbar */}
       <div className="perf-controls-bar perf-controls-bar-structured my-sm">
         <div className="perf-toolbar-tier perf-toolbar-tier-primary">
@@ -533,15 +586,30 @@ export const PlanVsActualAuditView: React.FC<PlanVsActualAuditViewProps> = ({
           >
             <div className="kpi-header-row">
               <span className="kpi-label">No-Shows (False Present)</span>
-              {summary.noShowCount > 0 ? (
-                <span className="badge badge-danger" style={{ fontSize: '0.68rem', padding: '1px 6px' }}>
-                  {summary.noShowCount} Critical
-                </span>
-              ) : (
-                <span className="badge badge-success" style={{ fontSize: '0.68rem', padding: '1px 6px' }}>
-                  0 No-Shows
-                </span>
-              )}
+              <div className="flex-row items-center gap-xs">
+                {summary.noShowCount > 0 ? (
+                  <span className="badge badge-danger" style={{ fontSize: '0.68rem', padding: '1px 6px' }}>
+                    {summary.noShowCount} Critical
+                  </span>
+                ) : (
+                  <span className="badge badge-success" style={{ fontSize: '0.68rem', padding: '1px 6px' }}>
+                    0 No-Shows
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-xs"
+                  style={{ fontSize: '0.66rem', padding: '1px 6px' }}
+                  disabled={downloadingCategory === 'NO_SHOW'}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleDownloadCategoryReport('NO_SHOW');
+                  }}
+                  title="Download PNG report for No-Shows (total riders, reasons pivot & 3-day trend)"
+                >
+                  {downloadingCategory === 'NO_SHOW' ? '⏳' : '📷 Report'}
+                </button>
+              </div>
             </div>
             <strong className={`kpi-value ${summary.noShowCount > 0 ? 'text-red' : 'text-slate'}`}>
               {summary.noShowCount} Riders
@@ -559,15 +627,30 @@ export const PlanVsActualAuditView: React.FC<PlanVsActualAuditViewProps> = ({
           >
             <div className="kpi-header-row">
               <span className="kpi-label">Late Arrivals (Missed Slots)</span>
-              {summary.lateArrivalCount > 0 ? (
-                <span className="badge badge-warning" style={{ fontSize: '0.68rem', padding: '1px 6px' }}>
-                  {summary.lateArrivalCount} Delayed
-                </span>
-              ) : (
-                <span className="badge badge-success" style={{ fontSize: '0.68rem', padding: '1px 6px' }}>
-                  All on time
-                </span>
-              )}
+              <div className="flex-row items-center gap-xs">
+                {summary.lateArrivalCount > 0 ? (
+                  <span className="badge badge-warning" style={{ fontSize: '0.68rem', padding: '1px 6px' }}>
+                    {summary.lateArrivalCount} Delayed
+                  </span>
+                ) : (
+                  <span className="badge badge-success" style={{ fontSize: '0.68rem', padding: '1px 6px' }}>
+                    All on time
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-xs"
+                  style={{ fontSize: '0.66rem', padding: '1px 6px' }}
+                  disabled={downloadingCategory === 'LATE_ARRIVAL'}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleDownloadCategoryReport('LATE_ARRIVAL');
+                  }}
+                  title="Download PNG report for Late Arrivals (total riders, reasons pivot & 3-day trend)"
+                >
+                  {downloadingCategory === 'LATE_ARRIVAL' ? '⏳' : '📷 Report'}
+                </button>
+              </div>
             </div>
             <strong className={`kpi-value ${summary.lateArrivalCount > 0 ? 'text-amber' : 'text-slate'}`}>
               {summary.lateArrivalCount} Riders
@@ -601,9 +684,24 @@ export const PlanVsActualAuditView: React.FC<PlanVsActualAuditViewProps> = ({
           >
             <div className="kpi-header-row">
               <span className="kpi-label">Unplanned Turn-Up</span>
-              <span className="badge badge-info" style={{ fontSize: '0.68rem', padding: '1px 6px' }}>
-                Ad-hoc
-              </span>
+              <div className="flex-row items-center gap-xs">
+                <span className="badge badge-info" style={{ fontSize: '0.68rem', padding: '1px 6px' }}>
+                  Ad-hoc
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-xs"
+                  style={{ fontSize: '0.66rem', padding: '1px 6px' }}
+                  disabled={downloadingCategory === 'UNPLANNED_TURNUP'}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleDownloadCategoryReport('UNPLANNED_TURNUP');
+                  }}
+                  title="Download PNG report for Unplanned Turn-Up (total riders, reasons pivot & 3-day trend)"
+                >
+                  {downloadingCategory === 'UNPLANNED_TURNUP' ? '⏳' : '📷 Report'}
+                </button>
+              </div>
             </div>
             <strong className="kpi-value text-blue">
               {summary.unplannedTurnUpCount} Riders
@@ -1100,6 +1198,8 @@ export const PlanVsActualAuditView: React.FC<PlanVsActualAuditViewProps> = ({
           existingRemarks={auditRemarksMap}
           currentUserName={currentUserName}
           onSaved={(updatedMap) => setAuditRemarksMap(updatedMap)}
+          onDownloadReport={handleDownloadCategoryReport}
+          downloadingReport={Boolean(downloadingCategory)}
         />
       )}
     </div>

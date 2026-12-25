@@ -1474,3 +1474,219 @@ export function exportPlanVsActualAuditToExcel(
   const filename = `Plan_vs_Actual_Audit_${safeName}_${summary.auditDate}.xlsx`;
   XLSX.writeFile(wb, filename);
 }
+
+export interface AuditCategoryReasonPivotRow {
+  reason: string;
+  count: number;
+  pct: number;
+  isPending: boolean;
+}
+
+export interface AuditCategoryTrendDay {
+  dateStr: string;
+  formattedDate: string;
+  count: number | null;
+  hasData: boolean;
+}
+
+export interface AuditCategoryReportRiderRow {
+  riderName: string;
+  shiftLabel: string;
+  detailLabel: string;
+  reason: string;
+  isPending: boolean;
+}
+
+export interface AuditCategoryReportSummary {
+  category: AuditRemarkCategory;
+  auditDate: string;
+  totalRiders: number;
+  loggedCount: number;
+  byReason: AuditCategoryReasonPivotRow[];
+  riderRows: AuditCategoryReportRiderRow[];
+  prior3Days: AuditCategoryTrendDay[];
+  prior3DayAvg: number | null;
+  deltaVs3DayAvg: number | null;
+  improvementPctVs3DayAvg: number | null;
+  trendDirection: 'improved' | 'worsened' | 'unchanged' | 'no_data';
+}
+
+function getCategoryCountFromSummary(
+  category: AuditRemarkCategory,
+  summary: PlanVsActualAuditSummary | null | undefined
+): number | null {
+  if (!summary || !summary.hasOrderData) return null;
+  if (category === 'NO_SHOW') return summary.noShowCount;
+  if (category === 'LATE_ARRIVAL') return summary.lateArrivalCount;
+  return summary.unplannedTurnUpCount;
+}
+
+function shiftIsoDateStr(dateStr: string, deltaDays: number): string {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+  dt.setUTCDate(dt.getUTCDate() + deltaDays);
+  const yyyy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function formatShortAuditDate(dateStr: string): string {
+  const dt = new Date(`${dateStr}T00:00:00`);
+  if (Number.isNaN(dt.getTime())) return dateStr;
+  return dt.toLocaleDateString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+  });
+}
+
+/**
+ * Fetches Plan vs Actual Audit summaries for the 3 calendar days preceding `auditDate`
+ * using snapshot-first loading so the 3-day rider trend adds minimal egress.
+ */
+export async function fetchAuditCategoryPrior3Days(params: {
+  storeId: string;
+  warehouseId: string;
+  auditDate: string;
+  timeZone?: string;
+}): Promise<Array<{ dateStr: string; summary: PlanVsActualAuditSummary | null }>> {
+  const { storeId, warehouseId, auditDate, timeZone = 'Asia/Kolkata' } = params;
+  const targetDates = [-3, -2, -1].map((offset) => shiftIsoDateStr(auditDate, offset));
+
+  const results = await Promise.all(
+    targetDates.map(async (dStr) => {
+      try {
+        const res = await fetchPlanVsActualAudit({
+          storeId,
+          warehouseId,
+          dateStr: dStr,
+          timeZone,
+        });
+        return { dateStr: dStr, summary: res.data ?? null };
+      } catch {
+        return { dateStr: dStr, summary: null };
+      }
+    })
+  );
+
+  return results;
+}
+
+/**
+ * Builds the Reason vs Count pivot, rider breakdown, and 3-day improvement trend
+ * for No-Shows (False Present), Late Arrivals (Missed Slots), or Unplanned Turn-Up.
+ */
+export function buildAuditCategoryReportSummary(params: {
+  category: AuditRemarkCategory;
+  summary: PlanVsActualAuditSummary;
+  remarksMap: Map<string, PlanVsActualAuditRemark>;
+  priorDays: Array<{ dateStr: string; summary: PlanVsActualAuditSummary | null }>;
+}): AuditCategoryReportSummary {
+  const { category, summary, remarksMap, priorDays } = params;
+  const categoryRiders = summary.riders.filter((r) => r.adherenceCategory === category);
+  const totalRiders = categoryRiders.length;
+
+  const reasonCounts = new Map<string, number>();
+  let loggedCount = 0;
+
+  const riderRows: AuditCategoryReportRiderRow[] = categoryRiders.map((r) => {
+    const saved = remarksMap.get(getAuditRemarkKey(category, r.normalizedName));
+    const reason = (saved?.remarkReason || '').trim();
+    const isPending = !reason;
+    const displayReason = isPending ? 'Pending Remark' : reason;
+
+    if (!isPending) {
+      loggedCount += 1;
+    }
+    reasonCounts.set(displayReason, (reasonCounts.get(displayReason) || 0) + 1);
+
+    const shiftLabel =
+      r.shiftType === 'UNASSIGNED' ? 'Unassigned' : r.shiftType.replace(' Shift', '');
+    let detailLabel = `${r.totalOrders} ord`;
+    if (category === 'NO_SHOW') {
+      detailLabel = `${r.allMissedSlots.length} missed slots`;
+    } else if (category === 'LATE_ARRIVAL') {
+      detailLabel =
+        r.lateArrivalHours > 0
+          ? `${r.lateArrivalHours}h late (${r.totalOrders} ord)`
+          : `${r.allMissedSlots.length} missed slots`;
+    } else if (r.firstOrderHour !== null && r.lastOrderHour !== null) {
+      detailLabel = `${formatAuditSlotLabel(r.firstOrderHour)}–${formatAuditSlotLabel(r.lastOrderHour)} (${r.totalOrders} ord)`;
+    }
+
+    return {
+      riderName: r.riderName,
+      shiftLabel,
+      detailLabel,
+      reason: displayReason,
+      isPending,
+    };
+  });
+
+  const byReason: AuditCategoryReasonPivotRow[] = Array.from(reasonCounts.entries())
+    .map(([reason, count]) => ({
+      reason,
+      count,
+      pct: totalRiders > 0 ? Math.round((count / totalRiders) * 1000) / 10 : 0,
+      isPending: reason === 'Pending Remark',
+    }))
+    .sort((a, b) => {
+      if (a.isPending !== b.isPending) return a.isPending ? 1 : -1;
+      if (b.count !== a.count) return b.count - a.count;
+      return a.reason.localeCompare(b.reason);
+    });
+
+  const prior3Days: AuditCategoryTrendDay[] = priorDays.map((pd) => {
+    const cnt = getCategoryCountFromSummary(category, pd.summary);
+    return {
+      dateStr: pd.dateStr,
+      formattedDate: formatShortAuditDate(pd.dateStr),
+      count: cnt,
+      hasData: cnt !== null,
+    };
+  });
+
+  const validPriorCounts = prior3Days
+    .map((d) => d.count)
+    .filter((c): c is number => c !== null);
+
+  let prior3DayAvg: number | null = null;
+  let deltaVs3DayAvg: number | null = null;
+  let improvementPctVs3DayAvg: number | null = null;
+  let trendDirection: 'improved' | 'worsened' | 'unchanged' | 'no_data' = 'no_data';
+
+  if (validPriorCounts.length > 0) {
+    const rawAvg = validPriorCounts.reduce((acc, v) => acc + v, 0) / validPriorCounts.length;
+    prior3DayAvg = Math.round(rawAvg * 10) / 10;
+    deltaVs3DayAvg = Math.round((totalRiders - rawAvg) * 10) / 10;
+
+    if (rawAvg > 0) {
+      improvementPctVs3DayAvg = Math.round(((rawAvg - totalRiders) / rawAvg) * 1000) / 10;
+    } else {
+      improvementPctVs3DayAvg = totalRiders === 0 ? 0 : -100;
+    }
+
+    if (Math.abs(deltaVs3DayAvg) < 0.05) {
+      deltaVs3DayAvg = 0;
+      trendDirection = 'unchanged';
+    } else if (deltaVs3DayAvg < 0) {
+      trendDirection = 'improved';
+    } else {
+      trendDirection = 'worsened';
+    }
+  }
+
+  return {
+    category,
+    auditDate: summary.auditDate,
+    totalRiders,
+    loggedCount,
+    byReason,
+    riderRows,
+    prior3Days,
+    prior3DayAvg,
+    deltaVs3DayAvg,
+    improvementPctVs3DayAvg,
+    trendDirection,
+  };
+}
