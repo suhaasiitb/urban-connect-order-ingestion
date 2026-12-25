@@ -241,38 +241,46 @@ function isAssignedAttendanceShift(shiftType?: string | null): boolean {
   return Boolean(shiftType && shiftType.trim().toUpperCase() !== 'UNASSIGNED');
 }
 
+export function isIneligibleRider(eligibility?: string | null): boolean {
+  return (eligibility || '').trim().toLowerCase() === 'ineligible';
+}
+
 /**
- * Filters attendance records to riders present in the active roster (when non-empty),
+ * Filters attendance records to eligible riders present in the active roster (when non-empty),
  * enriching missing phone numbers and canonical names from activeRiders.
  */
 export function filterRecordsByActiveRoster(
   records: RiderAttendanceRecord[],
-  activeRiders?: Array<{ name: string; phone?: string }>
+  activeRiders?: Array<{ name: string; phone?: string; eligibility?: string }>
 ): RiderAttendanceRecord[] {
   if (!activeRiders || activeRiders.length === 0) {
-    return records;
+    return records.filter((rec) => !isIneligibleRider(rec.eligibility));
   }
 
-  const activeByNorm = new Map<string, { name: string; phone?: string }>();
+  const activeByNorm = new Map<string, { name: string; phone?: string; eligibility?: string }>();
   for (const r of activeRiders) {
+    if (isIneligibleRider(r.eligibility)) continue;
     const norm = normalizeRiderName(r.name);
     if (norm && !activeByNorm.has(norm)) {
-      activeByNorm.set(norm, { name: r.name, phone: r.phone });
+      activeByNorm.set(norm, { name: r.name, phone: r.phone, eligibility: r.eligibility });
     }
   }
 
   return records
     .filter((rec) => {
+      if (isIneligibleRider(rec.eligibility)) return false;
       const norm = rec.normalizedName || normalizeRiderName(rec.riderName);
       return Boolean(norm && activeByNorm.has(norm));
     })
     .map((rec) => {
       const norm = rec.normalizedName || normalizeRiderName(rec.riderName);
       const activeEntry = activeByNorm.get(norm);
-      if (!rec.phone && activeEntry?.phone) {
-        return { ...rec, normalizedName: norm, phone: activeEntry.phone };
-      }
-      return { ...rec, normalizedName: norm };
+      return {
+        ...rec,
+        normalizedName: norm,
+        phone: !rec.phone && activeEntry?.phone ? activeEntry.phone : rec.phone,
+        eligibility: activeEntry?.eligibility ?? rec.eligibility ?? null,
+      };
     });
 }
 
@@ -718,6 +726,7 @@ export async function fetchStoreRiderAttendance(params: {
     if (resolvedActiveRiders && resolvedActiveRiders.length > 0) {
       const defaultMorning = SHIFT_PRESETS['Morning Shift'];
       for (const r of resolvedActiveRiders) {
+        if (isIneligibleRider(r.eligibility)) continue;
         const norm = normalizeRiderName(r.name);
         if (!norm) continue;
         const existing = byNorm.get(norm);
@@ -794,6 +803,7 @@ export async function fetchStoreRiderAttendance(params: {
   const ridersMap = new Map<string, { name: string; phone?: string; eligibility?: string }>();
   if (ridersList && ridersList.length > 0) {
     for (const r of ridersList) {
+      if (isIneligibleRider(r.eligibility)) continue;
       const norm = normalizeRiderName(r.name);
       if (norm && !ridersMap.has(norm)) {
         ridersMap.set(norm, { name: r.name, phone: r.phone, eligibility: r.eligibility });
