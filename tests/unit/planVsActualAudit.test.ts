@@ -403,6 +403,7 @@ describe('Plan vs Actual Attendance & Turn-Up Audit Unit Tests', () => {
         'Health issue',
         'Vehicle Breakdown',
         'Family emergency',
+        'Slot not available',
       ]);
       expect(UNPLANNED_TURNUP_REMARK_OPTIONS).toEqual([
         'New Rider',

@@ -34,6 +34,7 @@ export const NO_SHOW_LATE_REMARK_OPTIONS = [
   'Health issue',
   'Vehicle Breakdown',
   'Family emergency',
+  'Slot not available',
 ] as const;
 
 export const UNPLANNED_TURNUP_REMARK_OPTIONS = [
