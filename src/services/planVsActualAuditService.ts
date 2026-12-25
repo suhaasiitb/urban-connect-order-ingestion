@@ -26,6 +26,7 @@ import {
 export const LOCAL_STORAGE_AUDIT_SNAPSHOT_PREFIX = 'urban_connect_audit_snapshot_';
 export const LOCAL_STORAGE_AUDIT_REMARKS_PREFIX = 'urban_connect_audit_remarks_';
 export const AUDIT_REMARK_RETENTION_DAYS = 30;
+export const CURRENT_AUDIT_SNAPSHOT_VERSION = 2;
 
 export type AuditRemarkCategory = 'NO_SHOW' | 'LATE_ARRIVAL' | 'UNPLANNED_TURNUP';
 
@@ -136,6 +137,7 @@ export interface PlanVsActualAuditSummary {
   riders: RiderSlotAdherence[];
   isFromSnapshot?: boolean;
   snapshotCapturedAt?: string;
+  snapshotVersion?: number;
 }
 
 /**
@@ -763,7 +765,11 @@ export async function savePlanVsActualAuditSnapshot(
     if (typeof window !== 'undefined' && window.localStorage) {
       window.localStorage.setItem(
         getAuditSnapshotStorageKey(summary.storeId, summary.auditDate),
-        JSON.stringify({ ...summary, snapshotCapturedAt: nowIso })
+        JSON.stringify({
+          ...summary,
+          snapshotCapturedAt: nowIso,
+          snapshotVersion: CURRENT_AUDIT_SNAPSHOT_VERSION,
+        })
       );
     }
   } catch {
@@ -794,7 +800,7 @@ export async function savePlanVsActualAuditSnapshot(
           has_attendance_data: summary.hasAttendanceData,
           hourly_slots: summary.hourlySlots,
           riders: summary.riders,
-          snapshot_version: 1,
+          snapshot_version: CURRENT_AUDIT_SNAPSHOT_VERSION,
           captured_at: nowIso,
           updated_at: nowIso,
         },
@@ -816,18 +822,22 @@ export async function savePlanVsActualAuditSnapshot(
  */
 export async function fetchPlanVsActualAuditSnapshot(
   storeId: string,
-  dateStr: string
+  dateStr: string,
+  timeZone: string = 'Asia/Kolkata'
 ): Promise<PlanVsActualAuditSummary | null> {
   if (!storeId || storeId.startsWith('test-')) {
     return null;
   }
+
+  const retentionCutoff = getAuditRemarkRetentionCutoffDate(timeZone);
+  const isWithinRawOrderWindow = dateStr >= retentionCutoff;
 
   try {
     const { data, error } = await withTimeout(
       supabase
         .from('plan_vs_actual_audit_snapshots')
         .select(
-          'store_id, warehouse_id, audit_date, has_order_data, has_attendance_data, total_orders_count, total_roster_count, planned_present_count, planned_worked_count, actual_worked_count, turn_up_rate_pct, no_show_count, late_arrival_count, avg_late_arrival_hours, early_departure_count, total_missed_slot_hours, unplanned_turn_up_count, compliant_count, hourly_slots, riders, captured_at, updated_at'
+          'store_id, warehouse_id, audit_date, has_order_data, has_attendance_data, total_orders_count, total_roster_count, planned_present_count, planned_worked_count, actual_worked_count, turn_up_rate_pct, no_show_count, late_arrival_count, avg_late_arrival_hours, early_departure_count, total_missed_slot_hours, unplanned_turn_up_count, compliant_count, hourly_slots, riders, snapshot_version, captured_at, updated_at'
         )
         .eq('store_id', storeId)
         .eq('audit_date', dateStr)
@@ -837,42 +847,48 @@ export async function fetchPlanVsActualAuditSnapshot(
     );
 
     if (!error && data && data.has_order_data) {
-      const dObj = new Date(`${dateStr}T00:00:00`);
-      const formattedDate = dObj.toLocaleDateString('en-GB', {
-        weekday: 'short',
-        day: '2-digit',
-        month: 'short',
-        year: 'numeric',
-      });
-      const plannedPresent = Number(data.planned_present_count ?? 0);
-      const noShows = Number(data.no_show_count ?? 0);
-      const snapshot: PlanVsActualAuditSummary = {
-        storeId: data.store_id,
-        warehouseId: data.warehouse_id,
-        auditDate: String(data.audit_date).slice(0, 10),
-        formattedDate,
-        hasData: Boolean(data.has_order_data || data.has_attendance_data),
-        hasOrderData: Boolean(data.has_order_data),
-        hasAttendanceData: Boolean(data.has_attendance_data),
-        totalOrdersCount: Number(data.total_orders_count ?? 0),
-        totalRosterCount: Number(data.total_roster_count ?? 0),
-        plannedPresentCount: plannedPresent,
-        plannedWorkedCount: Number(data.planned_worked_count ?? Math.max(0, plannedPresent - noShows)),
-        actualWorkedCount: Number(data.actual_worked_count ?? 0),
-        turnUpRatePct: Number(data.turn_up_rate_pct ?? 0),
-        noShowCount: noShows,
-        lateArrivalCount: Number(data.late_arrival_count ?? 0),
-        avgLateArrivalHours: Number(data.avg_late_arrival_hours ?? 0),
-        earlyDepartureCount: Number(data.early_departure_count ?? 0),
-        totalMissedSlotHours: Number(data.total_missed_slot_hours ?? 0),
-        unplannedTurnUpCount: Number(data.unplanned_turn_up_count ?? 0),
-        compliantCount: Number(data.compliant_count ?? 0),
-        hourlySlots: Array.isArray(data.hourly_slots) ? (data.hourly_slots as HourlySlotReconciliation[]) : [],
-        riders: Array.isArray(data.riders) ? (data.riders as RiderSlotAdherence[]) : [],
-        isFromSnapshot: true,
-        snapshotCapturedAt: data.captured_at || data.updated_at,
-      };
-      return snapshot;
+      const snapVer = Number(data.snapshot_version ?? 1);
+      if (isWithinRawOrderWindow && snapVer < CURRENT_AUDIT_SNAPSHOT_VERSION) {
+        // Ignore v1 snapshots within the 30-day order window so they recompute with full RPC pagination
+      } else {
+        const dObj = new Date(`${dateStr}T00:00:00`);
+        const formattedDate = dObj.toLocaleDateString('en-GB', {
+          weekday: 'short',
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric',
+        });
+        const plannedPresent = Number(data.planned_present_count ?? 0);
+        const noShows = Number(data.no_show_count ?? 0);
+        const snapshot: PlanVsActualAuditSummary = {
+          storeId: data.store_id,
+          warehouseId: data.warehouse_id,
+          auditDate: String(data.audit_date).slice(0, 10),
+          formattedDate,
+          hasData: Boolean(data.has_order_data || data.has_attendance_data),
+          hasOrderData: Boolean(data.has_order_data),
+          hasAttendanceData: Boolean(data.has_attendance_data),
+          totalOrdersCount: Number(data.total_orders_count ?? 0),
+          totalRosterCount: Number(data.total_roster_count ?? 0),
+          plannedPresentCount: plannedPresent,
+          plannedWorkedCount: Number(data.planned_worked_count ?? Math.max(0, plannedPresent - noShows)),
+          actualWorkedCount: Number(data.actual_worked_count ?? 0),
+          turnUpRatePct: Number(data.turn_up_rate_pct ?? 0),
+          noShowCount: noShows,
+          lateArrivalCount: Number(data.late_arrival_count ?? 0),
+          avgLateArrivalHours: Number(data.avg_late_arrival_hours ?? 0),
+          earlyDepartureCount: Number(data.early_departure_count ?? 0),
+          totalMissedSlotHours: Number(data.total_missed_slot_hours ?? 0),
+          unplannedTurnUpCount: Number(data.unplanned_turn_up_count ?? 0),
+          compliantCount: Number(data.compliant_count ?? 0),
+          hourlySlots: Array.isArray(data.hourly_slots) ? (data.hourly_slots as HourlySlotReconciliation[]) : [],
+          riders: Array.isArray(data.riders) ? (data.riders as RiderSlotAdherence[]) : [],
+          isFromSnapshot: true,
+          snapshotCapturedAt: data.captured_at || data.updated_at,
+          snapshotVersion: snapVer,
+        };
+        return snapshot;
+      }
     }
   } catch (err) {
     console.warn(`fetchPlanVsActualAuditSnapshot fallback for ${dateStr}:`, err);
@@ -883,7 +899,8 @@ export async function fetchPlanVsActualAuditSnapshot(
       const raw = window.localStorage.getItem(getAuditSnapshotStorageKey(storeId, dateStr));
       if (raw) {
         const parsed = JSON.parse(raw) as PlanVsActualAuditSummary;
-        if (parsed && parsed.hasOrderData) {
+        const localVer = Number(parsed?.snapshotVersion ?? 1);
+        if (parsed && parsed.hasOrderData && (!isWithinRawOrderWindow || localVer >= CURRENT_AUDIT_SNAPSHOT_VERSION)) {
           return { ...parsed, isFromSnapshot: true };
         }
       }
@@ -956,7 +973,7 @@ export async function fetchPlanVsActualAudit(params: {
     // 1. Snapshot-first for completed past dates (< today): returns 1 compact row instead of
     //    re-fetching attendance, shifts, active riders, and raw order pages every time.
     if (dateStr < todayStr) {
-      const archived = await fetchPlanVsActualAuditSnapshot(storeId, dateStr);
+      const archived = await fetchPlanVsActualAuditSnapshot(storeId, dateStr, timeZone);
       if (archived) {
         return { data: archived };
       }
@@ -974,6 +991,8 @@ export async function fetchPlanVsActualAudit(params: {
     ]);
 
     // 3. Server-side aggregated rider/slot counts RPC (~8 KB vs ~400 KB raw order pagination)
+    //    Must paginate with .range() because PostgREST caps unpaginated RPC responses at 1,000 rows,
+    //    which would otherwise drop late-alphabet riders (e.g. T–Z) when active riders * slots > 1,000.
     const orderRows: Array<{
       rider_name: string | null;
       slot_hour: number;
@@ -983,44 +1002,68 @@ export async function fetchPlanVsActualAudit(params: {
 
     let usedAuditRpc = false;
     try {
-      const { data: rpcSlotRows, error: rpcErr } = await withTimeout(
-        supabase.rpc('get_plan_vs_actual_rider_slots', {
-          p_store_id: storeId,
-          p_order_date: dateStr,
-        }),
-        12000,
-        { data: null, error: { code: 'TIMEOUT', message: 'timeout' } }
-      );
+      const RPC_PAGE_SIZE = 1000;
+      let rpcFrom = 0;
+      let rpcHasMore = true;
 
-      if (!rpcErr && Array.isArray(rpcSlotRows)) {
-        usedAuditRpc = true;
-        for (const row of rpcSlotRows as Array<{
-          rider_name?: string | null;
-          slot_hour?: number;
-          order_count?: number | string;
-        }>) {
-          orderRows.push({
-            rider_name: row.rider_name ?? null,
-            slot_hour: Number(row.slot_hour ?? 0),
-            order_count: Number(row.order_count ?? 0),
-          });
+      while (rpcHasMore) {
+        const { data: rpcSlotRows, error: rpcErr } = await withTimeout(
+          supabase
+            .rpc('get_plan_vs_actual_rider_slots', {
+              p_store_id: storeId,
+              p_order_date: dateStr,
+            })
+            .range(rpcFrom, rpcFrom + RPC_PAGE_SIZE - 1),
+          12000,
+          { data: null, error: { code: 'TIMEOUT', message: 'timeout' } }
+        );
+
+        if (rpcErr) {
+          const code = String((rpcErr as { code?: string }).code ?? '').toUpperCase();
+          const msg = String((rpcErr as { message?: string }).message ?? '');
+          const isMissingRpc =
+            code === 'PGRST202' ||
+            code === '42883' ||
+            /could not find the function|function .* does not exist/i.test(msg);
+          if (!isMissingRpc && code !== 'TIMEOUT') {
+            return {
+              data: null,
+              error: `Failed to load orders for ${dateStr}: ${msg}`,
+            };
+          }
+          usedAuditRpc = false;
+          orderRows.length = 0;
+          break;
         }
-      } else if (rpcErr) {
-        const code = String((rpcErr as { code?: string }).code ?? '').toUpperCase();
-        const msg = String((rpcErr as { message?: string }).message ?? '');
-        const isMissingRpc =
-          code === 'PGRST202' ||
-          code === '42883' ||
-          /could not find the function|function .* does not exist/i.test(msg);
-        if (!isMissingRpc && code !== 'TIMEOUT') {
-          return {
-            data: null,
-            error: `Failed to load orders for ${dateStr}: ${msg}`,
-          };
+
+        if (Array.isArray(rpcSlotRows)) {
+          usedAuditRpc = true;
+          for (const row of rpcSlotRows as Array<{
+            rider_name?: string | null;
+            slot_hour?: number;
+            order_count?: number | string;
+          }>) {
+            orderRows.push({
+              rider_name: row.rider_name ?? null,
+              slot_hour: Number(row.slot_hour ?? 0),
+              order_count: Number(row.order_count ?? 0),
+            });
+          }
+
+          if (rpcSlotRows.length < RPC_PAGE_SIZE) {
+            rpcHasMore = false;
+          } else {
+            rpcFrom += RPC_PAGE_SIZE;
+          }
+        } else {
+          usedAuditRpc = false;
+          orderRows.length = 0;
+          break;
         }
       }
     } catch {
       usedAuditRpc = false;
+      orderRows.length = 0;
     }
 
     // Fallback ONLY if get_plan_vs_actual_rider_slots RPC is not yet deployed

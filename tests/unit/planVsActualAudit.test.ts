@@ -581,5 +581,67 @@ describe('Plan vs Actual Attendance & Turn-Up Audit Unit Tests', () => {
       expect(report.improvementPctVs3DayAvg).toBe(50);
       expect(report.trendDirection).toBe('improved');
     });
+
+    it('matches late-alphabet riders (>1000 RPC rows) instead of misclassifying them as No-Shows', () => {
+      const attendance: RiderAttendanceRecord[] = [
+        {
+          warehouseId: 'TPE2',
+          attendanceDate: '2026-12-25',
+          riderName: 'YESUDAS MANE',
+          normalizedName: 'yesudas mane',
+          shiftType: 'Morning Shift',
+          status: 'present',
+          isPresent: true,
+          slot1StartHour: 6,
+          slot1EndHour: 14,
+          slot2StartHour: null,
+          slot2EndHour: null,
+        },
+        {
+          warehouseId: 'TPE2',
+          attendanceDate: '2026-12-25',
+          riderName: 'Yogesh Ashok Awate',
+          normalizedName: 'yogesh ashok awate',
+          shiftType: 'Morning Shift',
+          status: 'present',
+          isPresent: true,
+          slot1StartHour: 6,
+          slot1EndHour: 14,
+          slot2StartHour: null,
+          slot2EndHour: null,
+        },
+      ];
+
+      // Simulate >1,000 aggregated RPC rows preceding YESUDAS MANE & Yogesh Ashok Awate
+      const orderRows: Array<{ rider_name: string; slot_hour: number; order_count: number }> = [];
+      for (let i = 0; i < 150; i++) {
+        const prefix = String(i).padStart(3, '0');
+        for (let slot = 6; slot <= 13; slot++) {
+          orderRows.push({ rider_name: `AA Rider ${prefix}`, slot_hour: slot, order_count: 2 });
+        }
+      }
+      for (let slot = 6; slot <= 13; slot++) {
+        orderRows.push({ rider_name: 'YESUDAS  MANE *', slot_hour: slot, order_count: 3 });
+        orderRows.push({ rider_name: 'Yogesh Ashok Awate', slot_hour: slot, order_count: 2 });
+      }
+
+      expect(orderRows.length).toBeGreaterThan(1000);
+
+      const summary = computePlanVsActualAudit({
+        storeId: 'test-store',
+        warehouseId: 'TPE2',
+        dateStr: '2026-12-25',
+        attendanceRecords: attendance,
+        orderRows,
+      });
+
+      expect(summary.noShowCount).toBe(0);
+      const yesudas = summary.riders.find((r) => r.normalizedName === 'yesudas mane');
+      const yogesh = summary.riders.find((r) => r.normalizedName === 'yogesh ashok awate');
+      expect(yesudas?.adherenceCategory).toBe('COMPLIANT');
+      expect(yesudas?.totalOrders).toBe(24);
+      expect(yogesh?.adherenceCategory).toBe('COMPLIANT');
+      expect(yogesh?.totalOrders).toBe(16);
+    });
   });
 });
